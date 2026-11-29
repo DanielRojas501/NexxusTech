@@ -7,6 +7,7 @@ import {
   findUserById,
   hasProcessedStripeEvent,
   markStripeEventProcessed,
+  releaseBookingCheckout,
 } from './store.js';
 
 let client: Stripe | null = null;
@@ -14,6 +15,30 @@ export function getStripe(): Stripe | null {
   if (!config.stripe.secretKey) return null;
   client ??= new Stripe(config.stripe.secretKey);
   return client;
+}
+
+/** Solo pruebas: sustituye el cliente de Stripe por uno falso (sin red). */
+export function setStripeClient(next: Stripe | null): void {
+  client = next;
+}
+
+/**
+ * Un cobro que no puede cumplirse (reserva borrada o ya pagada con otra sesión, monto distinto,
+ * usuario inexistente) se reembolsa completo en automático (A-2). La llave de idempotencia
+ * evita reembolsar dos veces si llegan el webhook y /verifyStripeSession a la vez.
+ */
+async function refundUnfulfillable(session: Stripe.Checkout.Session, reason: string): Promise<void> {
+  const paymentIntent = idOf(session.payment_intent as string | Stripe.PaymentIntent | null);
+  const stripe = getStripe();
+  if (!paymentIntent || !stripe) {
+    console.error(`[stripe] Cobro sin cumplir en la sesión ${session.id} (${reason}) y sin payment_intent: reembolsar a mano.`);
+    return;
+  }
+  await stripe.refunds.create(
+    { payment_intent: paymentIntent, metadata: { reason, session_id: session.id } },
+    { idempotencyKey: `refund:${session.id}` },
+  );
+  console.error(`[stripe] Reembolso automático de la sesión ${session.id} (${reason}).`);
 }
 
 /**
@@ -43,7 +68,10 @@ export async function fulfillCheckoutSession(
   if (session.payment_status !== 'paid') return { ok: false, reason: `payment_status=${session.payment_status}` };
   const metadata = session.metadata ?? {};
   const userId = metadata.user_id;
-  if (!userId || !(await findUserById(userId))) return { ok: false, reason: 'unknown_user' };
+  if (!userId || !(await findUserById(userId))) {
+    if (metadata.kind === 'booking') await refundUnfulfillable(session, 'unknown_user');
+    return { ok: false, reason: 'unknown_user' };
+  }
 
   if (metadata.kind === 'premium') {
     const stripe = getStripe();
@@ -69,9 +97,7 @@ export async function fulfillCheckoutSession(
     }
     const result = await confirmBookingPayment(metadata.booking_id, userId, session.id, session.amount_total);
     if (result === 'confirmed' || result === 'already_confirmed') return { ok: true, kind: 'booking' };
-    if (result === 'amount_mismatch') {
-      console.error(`[stripe] Monto no coincide para la reserva ${metadata.booking_id} (sesión ${session.id}); requiere revisión manual.`);
-    }
+    await refundUnfulfillable(session, `${result}:${metadata.booking_id}`);
     return { ok: false, reason: result };
   }
   return { ok: false, reason: 'unknown_kind' };
@@ -102,6 +128,11 @@ export async function handleStripeEvent(event: Stripe.Event): Promise<void> {
       if (!result.ok) console.info(`[stripe] ${event.type} sin cumplimiento: ${result.reason}`);
       break;
     }
+    // La sesión venció sin pago o el pago asíncrono (OXXO, transferencia) falló: la reserva se libera.
+    case 'checkout.session.expired':
+    case 'checkout.session.async_payment_failed':
+      await releaseBookingCheckout((event.data.object as Stripe.Checkout.Session).id);
+      break;
     case 'customer.subscription.created':
     case 'customer.subscription.updated':
     case 'customer.subscription.deleted':

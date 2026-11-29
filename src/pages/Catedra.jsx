@@ -26,6 +26,7 @@ export default function Catedra() {
   const [saving, setSaving] = useState(false);
 
   const load = () => {
+    if (guest) return setItems([]); // leer Cátedra exige sesión (A-1)
     setItems(null);
     api.entities.ProfInsight.filter({ subject_id: subject, kind }, '-created_date', 50)
       .then(setItems)
@@ -113,7 +114,7 @@ export default function Catedra() {
         {items === null && (
           <div className="panel py-12 text-center text-sm text-muted-foreground md:col-span-2">Cargando referencias…</div>
         )}
-        {items?.length === 0 && (
+        {items?.length === 0 && !guest && (
           <div className="panel py-12 text-center text-sm text-muted-foreground md:col-span-2">{meta.empty}</div>
         )}
         {items?.map((it) => (

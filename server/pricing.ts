@@ -31,3 +31,10 @@ export const levelFromXp = (xp: number) => Math.floor(xp / LEVEL_STEP) + 1;
 
 /** Recompensas de XP por tipo de acción (el cliente solo declara el tipo, nunca la cantidad). */
 export const XP_REWARDS = { exercise: 15, diagnostic: 50, examPerCorrectAnswer: 10, daily: 25 } as const;
+
+/** Profe Bot: preguntas por día (hora de Saltillo). La cuota vive en la DB (users.ai_calls_today). */
+export const FREE_DAILY_AI_CALLS = 20;
+export const PREMIUM_DAILY_AI_CALLS = 200;
+// ponytail: costo fijo estimado por llamada de texto (gpt-4o-mini ≈ 0.3 centavos); la Fase 3 lo cambia
+// por el costo real calculado con `usage` de cada respuesta, cuando entren las fotos.
+export const AI_CALL_COST_CENTS = 1;

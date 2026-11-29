@@ -32,6 +32,7 @@ export const resetPasswordSchema = z.object({
   token: z.string().trim().min(20).max(200),
   password: passwordSchema,
 });
+export const verifyEmailSchema = z.object({ token: z.string().trim().min(20).max(200) });
 
 /**
  * PATCH /api/auth/me — LISTA BLANCA ESTRICTA.

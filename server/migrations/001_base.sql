@@ -1,4 +1,6 @@
--- Esquema de ApoyandoTec. Idempotente: se aplica en cada arranque (CREATE … IF NOT EXISTS).
+-- Esquema base de ApoyandoTec: el schema.sql que ya estaba desplegado, sin cambios. Es idempotente
+-- (IF NOT EXISTS), así que también se aplica sin error sobre las bases creadas con ese archivo.
+-- No se edita nunca: cada cambio va en un archivo nuevo (002_*.sql, 003_*.sql…).
 -- El contenido académico (materias, temas, bancos) vive en src/data; aquí solo datos de usuarios.
 -- Los nombres de columna son los mismos que usa la API (created_date, created_by_id…).
 

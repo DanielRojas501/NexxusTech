@@ -1,8 +1,12 @@
 import { createHash } from 'node:crypto';
 import { columns, db, type Query, type Row } from './db.js';
+import { config } from './config.js';
 import {
+  AI_CALL_COST_CENTS,
   DAILY_XP_CAP,
   FREE_DAILY_3D_CREDITS,
+  FREE_DAILY_AI_CALLS,
+  PREMIUM_DAILY_AI_CALLS,
   MAX_HOURLY_RATE_MXN,
   MIN_HOURLY_RATE_MXN,
   levelFromXp,
@@ -53,6 +57,9 @@ export interface UserRecord {
   stripe_customer_id: string | null;
   stripe_subscription_id: string | null;
   stripe_event_at: number | null;
+  email_verified_at: string | null;
+  ai_calls_today: number;
+  ai_calls_date: string | null;
   created_date: string;
   updated_date: string;
 }
@@ -65,7 +72,7 @@ export function httpError(status: number, message: string): Error {
 export const localToday = (): string => localDay();
 
 // ---------------------------------------------------------------------------
-// Persistencia (PostgreSQL; ver db.ts y schema.sql)
+// Persistencia (PostgreSQL; ver db.ts y migrations/)
 //   Las reglas que leen y luego escriben (XP, créditos, reservas, pagos) corren en
 //   una transacción con SELECT … FOR UPDATE: dos peticiones simultáneas no se pisan.
 // ---------------------------------------------------------------------------
@@ -122,6 +129,8 @@ export function publicUser(user: UserRecord) {
     stripe_customer_id: _customer,
     stripe_subscription_id: _subscription,
     stripe_event_at: _eventAt,
+    ai_calls_today: _aiCalls,
+    ai_calls_date: _aiDate,
     ...safeUser
   } = user;
   return safeUser;
@@ -272,6 +281,142 @@ export async function consumePasswordResetToken(token: string): Promise<UserReco
   ]);
   if (!record || Date.parse(record.expires_at) < Date.now()) return null;
   return (await findUserById(record.user_id)) ?? null;
+}
+
+// ---- Verificación de correo ------------------------------------------------
+export function saveEmailVerificationToken(token: string, userId: string, expiresAt: number): Promise<void> {
+  return db.tx(async (q) => {
+    await q('DELETE FROM email_verification_tokens WHERE user_id = $1 OR expires_at < now()', [userId]);
+    await q('INSERT INTO email_verification_tokens (token_hash, user_id, expires_at) VALUES ($1, $2, $3)', [
+      hashToken(token),
+      userId,
+      new Date(expiresAt).toISOString(),
+    ]);
+  });
+}
+
+/** Marca el correo como verificado. Devuelve false si el token no existe o venció. */
+export function consumeEmailVerificationToken(token: string): Promise<boolean> {
+  return db.tx(async (q) => {
+    const [record] = await q('DELETE FROM email_verification_tokens WHERE token_hash = $1 RETURNING *', [hashToken(token)]);
+    if (!record || Date.parse(record.expires_at) < Date.now()) return false;
+    await q('UPDATE users SET email_verified_at = coalesce(email_verified_at, now()), updated_date = now() WHERE id = $1', [
+      record.user_id,
+    ]);
+    return true;
+  });
+}
+
+// ---- Profe Bot: cuota diaria por usuario y tope global de gasto (A-3) ------
+export type AiCallResult =
+  | { ok: true; remaining: number }
+  | { ok: false; reason: 'no_user' | 'unverified' | 'quota' | 'budget' };
+
+/**
+ * Reserva una llamada a la IA ANTES de llamar al proveedor. Bloquea la fila del usuario
+ * (igual que consume3DCredit), así que la cuota se respeta entre peticiones simultáneas
+ * y entre instancias. El tope global se cuenta en ai_usage_daily.
+ */
+export function consumeAiCall(userId: string, today: string): Promise<AiCallResult> {
+  return db.tx(async (q) => {
+    const user = await lockUser(q, userId);
+    if (!user) return { ok: false, reason: 'no_user' };
+    if (!user.email_verified_at) return { ok: false, reason: 'unverified' };
+    const limit = user.subscription_status === 'premium' ? PREMIUM_DAILY_AI_CALLS : FREE_DAILY_AI_CALLS;
+    const used = user.ai_calls_date === today ? user.ai_calls_today : 0;
+    if (used >= limit) return { ok: false, reason: 'quota' };
+    // El UPSERT también bloquea la fila del día: el tope global no se rebasa con usuarios en paralelo.
+    const [day] = await q(
+      'INSERT INTO ai_usage_daily (day) VALUES ($1) ON CONFLICT (day) DO UPDATE SET day = EXCLUDED.day RETURNING cost_cents',
+      [today],
+    );
+    if (day.cost_cents + AI_CALL_COST_CENTS > config.ai.dailyBudgetCents) return { ok: false, reason: 'budget' };
+    await q('UPDATE ai_usage_daily SET calls = calls + 1, cost_cents = cost_cents + $2 WHERE day = $1', [
+      today,
+      AI_CALL_COST_CENTS,
+    ]);
+    await updateColumns(q, 'users', user.id, { ai_calls_today: used + 1, ai_calls_date: today });
+    return { ok: true, remaining: limit - used - 1 };
+  });
+}
+
+/** Devuelve la llamada reservada si el proveedor falló: una caída suya no le cuesta cuota al alumno. */
+export async function refundAiCall(userId: string, today: string): Promise<void> {
+  await db.tx(async (q) => {
+    await q(
+      'UPDATE users SET ai_calls_today = greatest(ai_calls_today - 1, 0) WHERE id = $1 AND ai_calls_date = $2',
+      [userId, today],
+    );
+    await q(
+      'UPDATE ai_usage_daily SET calls = greatest(calls - 1, 0), cost_cents = greatest(cost_cents - $2, 0) WHERE day = $1',
+      [today, AI_CALL_COST_CENTS],
+    );
+  });
+}
+
+// ---- Profe Bot: la conversación la guarda el servidor (A-4) ---------------
+const HISTORY_MESSAGES = 6;
+export type ChatTurn = { role: 'user' | 'assistant'; content: string };
+
+/**
+ * Devuelve la conversación del usuario (o crea una) y sus últimos mensajes en orden.
+ * Un id ajeno o inexistente abre una conversación nueva: nunca se mezclan historiales.
+ */
+export async function openConversation(
+  userId: string,
+  conversationId: string | undefined,
+  context: string,
+): Promise<{ id: string; history: ChatTurn[] }> {
+  if (conversationId && UUID.test(conversationId)) {
+    const [own] = await db.query('SELECT id FROM ai_conversations WHERE id = $1 AND user_id = $2', [conversationId, userId]);
+    if (own) {
+      const rows = await db.query(
+        'SELECT role, content FROM ai_messages WHERE conversation_id = $1 ORDER BY id DESC LIMIT $2',
+        [own.id, HISTORY_MESSAGES],
+      );
+      return { id: own.id, history: rows.reverse() as ChatTurn[] };
+    }
+  }
+  const [created] = await db.query('INSERT INTO ai_conversations (user_id, context) VALUES ($1, $2) RETURNING id', [
+    userId,
+    context,
+  ]);
+  return { id: created.id, history: [] };
+}
+
+export async function appendConversation(conversationId: string, question: string, reply: string): Promise<void> {
+  await db.query(
+    "INSERT INTO ai_messages (conversation_id, role, content) VALUES ($1, 'user', $2), ($1, 'assistant', $3)",
+    [conversationId, question, reply],
+  );
+}
+
+// ---- Infraestructura: rate limit compartido (M-6) y healthcheck (M-5) -----
+/** Suma un golpe a `key` en una sola sentencia atómica; si la ventana venció, la reinicia. */
+export async function rateLimitIncrement(key: string, windowMs: number): Promise<{ hits: number; resetAt: Date }> {
+  const [row] = await db.query(
+    `INSERT INTO rate_limit_hits (key, hits, reset_at)
+     VALUES ($1, 1, now() + $2 * interval '1 millisecond')
+     ON CONFLICT (key) DO UPDATE SET
+       hits     = CASE WHEN rate_limit_hits.reset_at <= now() THEN 1 ELSE rate_limit_hits.hits + 1 END,
+       reset_at = CASE WHEN rate_limit_hits.reset_at <= now() THEN EXCLUDED.reset_at ELSE rate_limit_hits.reset_at END
+     RETURNING hits, reset_at`,
+    [key, windowMs],
+  );
+  return { hits: row.hits, resetAt: new Date(row.reset_at) };
+}
+export async function rateLimitDecrement(key: string): Promise<void> {
+  await db.query('UPDATE rate_limit_hits SET hits = greatest(hits - 1, 0) WHERE key = $1', [key]);
+}
+export async function rateLimitReset(key: string): Promise<void> {
+  await db.query('DELETE FROM rate_limit_hits WHERE key = $1', [key]);
+}
+/** Borra ventanas vencidas: las IP de un solo uso se acumularían para siempre. */
+export async function purgeRateLimits(): Promise<void> {
+  await db.query("DELETE FROM rate_limit_hits WHERE reset_at < now() - interval '1 hour'");
+}
+export async function pingDatabase(): Promise<void> {
+  await db.query('SELECT 1');
 }
 
 // ---------------------------------------------------------------------------
@@ -450,7 +595,7 @@ export function createBooking(
       throw httpError(400, 'La fecha debe estar dentro del próximo año y no puede estar en el pasado.');
     }
     const [{ pending }] = await q(
-      "SELECT count(*)::int AS pending FROM bookings WHERE created_by_id = $1 AND status = 'pending'",
+      "SELECT count(*)::int AS pending FROM bookings WHERE created_by_id = $1 AND status IN ('pending', 'awaiting_payment')",
       [userId],
     );
     if (pending >= 10) throw httpError(429, 'Tienes demasiadas reservas pendientes. Págalas o elimínalas primero.');
@@ -471,7 +616,7 @@ export function createBooking(
 
 const PROTECTED_FIELDS = new Set([
   'id', 'created_by_id', 'created_by', 'created_by_name', 'created_date', 'updated_date',
-  'status', 'stripe_session_id', 'verified', 'sponsored', 'rating', 'total_sessions',
+  'status', 'stripe_session_id', 'checkout_expires_at', 'verified', 'sponsored', 'rating', 'total_sessions',
   'total_amount', 'platform_commission', 'tutor_id', 'tutor_name',
 ]);
 
@@ -492,13 +637,60 @@ export function updateRecord(
     const record = await lockOwned(q, table, id, userId);
     if (!record) return null;
     if (entity === 'Booking' && record.status !== 'pending') {
-      throw httpError(409, 'Solo puedes modificar reservas pendientes.');
+      throw httpError(409, record.status === 'awaiting_payment'
+        ? 'Hay un pago en curso para esta reserva; espera a que termine o venza.'
+        : 'Solo puedes modificar reservas pendientes.');
     }
     const safe = Object.fromEntries(
       Object.entries(data).filter(([field, value]) => !PROTECTED_FIELDS.has(field) && columnType(table, field) && value !== undefined),
     );
     return (await updateColumns(q, table, id, safe)) as RecordData;
   });
+}
+
+/**
+ * Checkout de una reserva (A-2), en dos pasos cortos para no tener una transacción abierta
+ * mientras se habla con Stripe:
+ *   1. getPayableBooking lee la reserva (solo si aún se puede pagar).
+ *   2. attachCheckoutSession guarda la sesión nueva con un compare-and-set sobre
+ *      stripe_session_id: si otro clic ya ligó una sesión, no se pisa y devuelve cuál ganó.
+ * Desde ese momento la reserva queda `awaiting_payment` y no se puede editar ni borrar.
+ */
+export async function getPayableBooking(id: string, userId: string): Promise<RecordData | null> {
+  if (!UUID.test(id)) return null;
+  const [record] = await db.query(
+    "SELECT * FROM bookings WHERE id = $1 AND created_by_id = $2 AND status IN ('pending', 'awaiting_payment')",
+    [id, userId],
+  );
+  return (record as RecordData | undefined) ?? null;
+}
+
+export async function attachCheckoutSession(
+  id: string,
+  userId: string,
+  expectedSessionId: string | null,
+  session: { id: string; expiresAt: number },
+): Promise<{ saved: true } | { saved: false; current: string | null }> {
+  const saved = await db.query(
+    `UPDATE bookings SET status = 'awaiting_payment', stripe_session_id = $4, checkout_expires_at = $5, updated_date = now()
+     WHERE id = $1 AND created_by_id = $2 AND status IN ('pending', 'awaiting_payment')
+       AND stripe_session_id IS NOT DISTINCT FROM $3::text
+     RETURNING id`,
+    [id, userId, expectedSessionId, session.id, new Date(session.expiresAt).toISOString()],
+  );
+  if (saved.length) return { saved: true };
+  const current = await getPayableBooking(id, userId);
+  return { saved: false, current: current ? ((current.stripe_session_id as string | null) ?? null) : null };
+}
+
+/** La sesión venció o el pago asíncrono falló: la reserva vuelve a `pending` y se puede editar. */
+export async function releaseBookingCheckout(stripeSessionId: string): Promise<boolean> {
+  const rows = await db.query(
+    `UPDATE bookings SET status = 'pending', stripe_session_id = NULL, checkout_expires_at = NULL, updated_date = now()
+     WHERE stripe_session_id = $1 AND status = 'awaiting_payment' RETURNING id`,
+    [stripeSessionId],
+  );
+  return rows.length > 0;
 }
 
 export type BookingPaymentResult = 'confirmed' | 'already_confirmed' | 'not_found' | 'amount_mismatch';
@@ -512,9 +704,11 @@ export function confirmBookingPayment(
   return db.tx(async (q) => {
     const record = await lockOwned(q, 'bookings', id, userId);
     if (!record) return 'not_found';
-    if (record.status !== 'pending') {
+    if (record.status === 'confirmed') {
       return record.stripe_session_id === stripeSessionId ? 'already_confirmed' : 'not_found';
     }
+    // Un pago de una sesión que no es la vigente (otra pestaña, una sesión vieja) no confirma: se reembolsa.
+    if (record.stripe_session_id && record.stripe_session_id !== stripeSessionId) return 'not_found';
     if (paidCents !== Math.round(Number(record.total_amount) * 100)) return 'amount_mismatch';
     await updateColumns(q, 'bookings', id, { status: 'confirmed', stripe_session_id: stripeSessionId });
     return 'confirmed';
@@ -528,7 +722,19 @@ export function removeRecord(entity: string, id: string, userId: string): Promis
     if (!record) return false;
     // Una reserva pagada es un registro contable: no se puede borrar.
     if (entity === 'Booking' && record.status !== 'pending') {
-      throw httpError(409, 'Solo puedes eliminar reservas pendientes.');
+      throw httpError(409, record.status === 'awaiting_payment'
+        ? 'Hay un pago en curso para esta reserva; espera a que termine o venza.'
+        : 'Solo puedes eliminar reservas pendientes.');
+    }
+    if (entity === 'TutorProfile') {
+      // Con reservas pagadas o en pago, borrar el perfil dejaría al alumno sin a quién reclamar (C-1, M-8).
+      const [{ active }] = await q(
+        "SELECT count(*)::int AS active FROM bookings WHERE tutor_id = $1 AND status IN ('confirmed', 'awaiting_payment')",
+        [id],
+      );
+      if (active > 0) throw httpError(409, 'Tienes asesorías pagadas o en pago; no puedes borrar tu perfil todavía.');
+      // Las solicitudes sin pagar no tienen dinero de por medio: se van con el perfil (la FK es RESTRICT).
+      await q("DELETE FROM bookings WHERE tutor_id = $1 AND status = 'pending'", [id]);
     }
     await q(`DELETE FROM ${table} WHERE id = $1`, [id]);
     if (entity === 'TutorProfile') await updateColumns(q, 'users', userId, { is_tutor: false });

@@ -33,7 +33,7 @@ async function request(path, options = {}) {
   if (!response.ok) {
     throw Object.assign(
       new Error(result?.error || `Request failed with status ${response.status}`),
-      { status: response.status },
+      { status: response.status, code: result?.code },
     );
   }
   return result;
@@ -57,6 +57,12 @@ const auth = {
   },
   async updateMe(updates) {
     return request('/auth/me', { method: 'PATCH', body: updates });
+  },
+  async sendVerification() {
+    return request('/auth/send-verification', { method: 'POST', body: {} });
+  },
+  async verifyEmail(token) {
+    return request('/auth/verify-email', { method: 'POST', body: { token } });
   },
   async requestPasswordReset(email) {
     return request('/auth/forgot-password', { method: 'POST', body: { email } });

@@ -40,6 +40,7 @@ const envSchema = z.object({
   AI_API_URL: optional(z.string().url()),
   AI_API_KEY: optional(z.string()),
   AI_MODEL: optional(z.string()),
+  AI_DAILY_BUDGET_MXN: z.preprocess(blankToUndefined, z.coerce.number().min(0).default(50)),
 });
 
 function buildConfig() {
@@ -130,6 +131,8 @@ function buildConfig() {
     problems.push('RESEND_API_KEY y MAIL_FROM deben definirse juntos.');
   }
   if (isProduction && !env.RESEND_API_KEY) {
+    // Profe Bot exige correo verificado (A-3): sin correo nadie podría verificarse y la IA quedaría inservible.
+    if (env.AI_API_KEY) problems.push('AI_API_KEY requiere RESEND_API_KEY y MAIL_FROM: Profe Bot exige correo verificado y sin proveedor nadie puede verificarlo.');
     warnings.push('Sin proveedor de correo: el restablecimiento de contraseña responderá 503 hasta configurar RESEND_API_KEY y MAIL_FROM.');
   }
 
@@ -161,7 +164,13 @@ function buildConfig() {
     // Cobro de asesorías: apagado por defecto en producción hasta que exista el pago al asesor (Stripe Connect).
     bookingPaymentsEnabled: env.BOOKING_PAYMENTS_ENABLED ? env.BOOKING_PAYMENTS_ENABLED === 'true' : !isProduction,
     mail: { apiKey: env.RESEND_API_KEY, from: env.MAIL_FROM },
-    ai: { url: env.AI_API_URL ?? 'https://api.openai.com/v1/chat/completions', key: env.AI_API_KEY, model: env.AI_MODEL ?? 'gpt-4o-mini' },
+    ai: {
+      url: env.AI_API_URL ?? 'https://api.openai.com/v1/chat/completions',
+      key: env.AI_API_KEY,
+      model: env.AI_MODEL ?? 'gpt-4o-mini',
+      // Tope global diario: al llegar, Profe Bot responde con el bot simulado (A-3).
+      dailyBudgetCents: Math.round(env.AI_DAILY_BUDGET_MXN * 100),
+    },
   });
 }
 

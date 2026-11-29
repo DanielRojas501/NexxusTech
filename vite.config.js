@@ -10,7 +10,7 @@ export default defineConfig({
     dedupe: ['react', 'react-dom'],
   },
   build: {
-    // three.js (~555 KB) es el único chunk grande y se carga solo en Lab/Materia.
+    // three.js (~555 KB) es el único chunk grande; cada simulador se carga diferido (sims/registry.jsx).
     chunkSizeWarningLimit: 600,
     rollupOptions: {
       output: {

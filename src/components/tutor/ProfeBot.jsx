@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Bot, X, Send } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
+import { api } from '@/api/apiClient';
 import { askProfeBot } from '@/lib/askProfeBot';
 import { getSimContextSummary } from '@/lib/simState';
 
@@ -11,6 +12,11 @@ export default function ProfeBot({ context = '', defaultOpen = false }) {
   const [busy, setBusy] = useState(false);
   const [demo, setDemo] = useState(false);
   const [extraCtx, setExtraCtx] = useState('');
+  // Ref y no estado: al cambiar de ejercicio se reinicia y se pregunta en el mismo tick (ver onAsk).
+  const conversationRef = useRef();
+  const [remaining, setRemaining] = useState(null);
+  const [unverified, setUnverified] = useState(false);
+  const [resent, setResent] = useState('');
   const scroller = useRef(null);
 
   const send = async (text = q, askCtx = extraCtx) => {
@@ -23,8 +29,11 @@ export default function ProfeBot({ context = '', defaultOpen = false }) {
     try {
       const simCtx = getSimContextSummary();
       const fullCtx = [context, askCtx, simCtx && `SIMULACIONES ACTIVAS (valores actuales de los sliders): ${simCtx}`].filter(Boolean).join(' · ');
-      const res = await askProfeBot({ question, context: fullCtx, history });
+      const res = await askProfeBot({ question, context: fullCtx, history, conversationId: conversationRef.current });
       setDemo(res.demo);
+      conversationRef.current = res.conversationId;
+      if (typeof res.remaining === 'number') setRemaining(res.remaining);
+      setUnverified(res.blocked === 'email_unverified');
       setMsgs((m) => [...m, { role: 'bot', text: res.reply || 'Intenta de nuevo en un momento.' }]);
     } catch {
       setMsgs((m) => [...m, { role: 'bot', text: 'Hubo un problema de conexión. Inténtalo otra vez.' }]);
@@ -39,6 +48,7 @@ export default function ProfeBot({ context = '', defaultOpen = false }) {
     const onAsk = (e) => {
       setOpen(true);
       setExtraCtx(e.detail.context || '');
+      conversationRef.current = undefined; // otro ejercicio: conversación nueva
       sendRef.current(e.detail.question, e.detail.context || '');
     };
     window.addEventListener('profebot:ask', onAsk);
@@ -77,8 +87,23 @@ export default function ProfeBot({ context = '', defaultOpen = false }) {
                   {m.text}
                 </div>
               ))}
+              {unverified && (
+                <button onClick={async () => {
+                  try {
+                    const r = await api.auth.sendVerification();
+                    setResent(r.verified ? 'Tu correo ya está confirmado: vuelve a preguntar.' : 'Te enviamos un enlace nuevo.');
+                  } catch (err) {
+                    setResent(err.message || 'No se pudo enviar el correo.');
+                  }
+                }} className="text-xs text-primary underline">
+                  {resent || 'Reenviar el correo de confirmación'}
+                </button>
+              )}
               {busy && <div className="flex gap-1 px-2"><span className="w-2 h-2 rounded-full bg-muted-foreground animate-bounce" /><span className="w-2 h-2 rounded-full bg-muted-foreground animate-bounce [animation-delay:0.15s]" /><span className="w-2 h-2 rounded-full bg-muted-foreground animate-bounce [animation-delay:0.3s]" /></div>}
             </div>
+            {remaining !== null && !demo && (
+              <p className="px-4 pt-2 text-[11px] text-muted-foreground">Te quedan {remaining} preguntas hoy.</p>
+            )}
             <div className="flex gap-2 p-3 border-t border-border/60" onPointerDownCapture={(e) => e.stopPropagation()}>
               <input value={q} onChange={(e) => setQ(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && send()} placeholder="¿No sabes por dónde empezar?" disabled={busy} aria-label="Escribe tu duda para Profe Bot"
                 className="flex-1 rounded-lg bg-slate-950/70 border border-border px-3 py-2 text-sm focus:outline-none focus:border-primary disabled:opacity-50" />

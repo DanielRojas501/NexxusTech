@@ -1,0 +1,754 @@
+# Plan por fases
+
+Fecha: 2026-11-28 · Rama base: `fix/build-y-guinda` (commit `0e75b08`) · Fuentes: `CLAUDE.md` (visión), `docs/auditoria-codigo.md`, `docs/auditoria-producto.md`, `docs/costeo.md`.
+
+## Cómo leer este plan
+
+- **Cada fase se despliega sola.** Al terminar una fase, `main` queda en un estado que se puede publicar en Railway aunque la siguiente nunca empiece. Ninguna fase deja una pantalla que prometa algo que la fase todavía no entrega.
+- **Cada fase termina con `npm run check` en verde** (typecheck de servidor y frontend, lint, pruebas y build) y con las pruebas nuevas que se listan.
+- **Pruebas:** siguen el patrón actual de `server/tests/*.test.ts` (`node:test` + PGlite + la app real, con el helper `call()`), y cada archivo nuevo se agrega al script `test:server` de `package.json`.
+- **Esquema:** a partir de la Fase 0 (paso 0.5, M-6) cada cambio es un archivo numerado en `server/migrations/`. `server/schema.sql` se congela como `001_base.sql`. Los cambios de los pasos 0.1 y 0.3, que ocurren antes de M-6 por el orden obligatorio, se escriben como `ALTER TABLE … ADD COLUMN IF NOT EXISTS` al final de `schema.sql` (idempotente) y quedan absorbidos en `001_base.sql`.
+- **Tamaño:** S ≈ 1-3 días, M ≈ 4-8 días, L ≈ 2-3 semanas, para una persona. No incluye producción de contenido académico.
+- **"Decisiones tuyas"** son las que no puedo tomar desde el código. Si no las tomas, la fase usa el valor por defecto marcado con **(def.)**.
+
+## Dependencias
+
+```
+Fase 0 ──► Fase 1 ──► Fase 2 ──► Fase 3 ──► Fase 4 ──► Fase 5
+  │                     │          ▲          ▲
+  │                     └─ profes ─┘          │
+  ├─ A-2 (checkout ligado, reembolso) ────────┤  no se cobra Pase de Parcial sin A-2
+  ├─ A-3 (cuota de IA en la DB) ─────┬────────┤  no se sube foto ni se vende IA sin A-3
+  ├─ A-4 (rol system, historial en servidor) ─┘  no se sube foto sin A-4
+  └─ M-6 (migraciones) ─► todas las fases siguientes
+```
+
+---
+
+## Fase 0 · Seguridad y pagos ✅ HECHA (2026-11-28)
+
+**Objetivo:** cerrar todos los hallazgos CRÍTICO y ALTO de `docs/auditoria-codigo.md`, en el orden de su sección 5, y dejar migraciones numeradas para todo lo que sigue.
+
+**Resultado:** 0.1 a 0.5 implementados, `npm run check` en verde (64 pruebas). Lo que cambió respecto a lo planeado:
+- **Migraciones (0.5):** no hubo un paso intermedio con `ALTER … IF NOT EXISTS` en `schema.sql`. Los archivos quedaron así:
+  - `001_base.sql`: el `schema.sql` desplegado, sin cambios. Es idempotente, así que corre sobre la base actual de producción sin "marcarla como aplicada" a mano.
+  - `002_fase0_pagos_e_ia.sql`: los cambios de 0.1 y 0.3.
+  - `003_rate_limits.sql`: la tabla del rate limit compartido.
+
+  Corren al arrancar, todas en una transacción bajo `pg_advisory_xact_lock`. No hizo falta el script `npm run migrate` ni un paso de *release*.
+- **Pruebas:** en lugar de `migrations.test.ts`, el archivo se llama `server/tests/infra.test.ts` y cubre migraciones, healthcheck y rate limit compartido. Hay además `bookingCheckout.test.ts` y `profeBot.test.ts`. La concurrencia de migraciones se probó con dos `migrate()` simultáneos sobre PGlite; el *advisory lock* con dos procesos sobre Postgres real hay que verlo en Railway (ver "Pruebas a mano").
+- **0.1:** ninguna llamada a Stripe ocurre dentro de una transacción. La reserva se lee, se habla con Stripe y la sesión nueva se guarda con un *compare-and-set* sobre `stripe_session_id`; si dos clics se cruzan, la sesión sobrante se expira en Stripe y los dos reciben la misma. Por eso tampoco se usa llave de idempotencia (una llave repetida con otro `expires_at` haría fallar el reintento). Se agregaron los eventos `checkout.session.expired` y `checkout.session.async_payment_failed`, que devuelven la reserva a `pending`; sin ellos una reserva con pago vencido quedaría bloqueada. Al borrar un perfil de asesor sin reservas pagadas, sus solicitudes `pending` se borran con él (la FK ahora es `RESTRICT`).
+- **0.3:** en producción, si hay `AI_API_KEY` sin `RESEND_API_KEY`/`MAIL_FROM`, el servidor **no arranca**: Profe Bot exige correo verificado y sin proveedor nadie podría verificarse. `verify-email` tiene su propio límite, que solo cuenta enlaces inválidos. El costo de IA se cuenta con un estimado fijo de 1 centavo por llamada (`AI_CALL_COST_CENTS` en `server/pricing.ts`), marcado con `ponytail:`. La Fase 3 lo sustituye por el costo real según `usage`. La cuota Premium quedó en 200 al día. Solo `AI_DAILY_BUDGET_MXN` es variable de entorno.
+- **0.4:** la portada ya no carga Three.js. `LiveProblem` (página de materia) todavía lo importa directo; no es la portada, así que queda fuera de M-7.
+
+**Pruebas a mano antes de desplegar:** ver la sección "Fase 0: verificación manual" al final de este documento.
+
+**Estado de partida (commit `0e75b08`):**
+- C-1, paso 6, **hecho:** `BOOKING_PAYMENTS_ENABLED` apaga el checkout de reservas en producción.
+- A-1 **casi hecho:** `ProfInsight` y `TutorProfile` ya no devuelven `created_by_*`, no se filtran ni ordenan por autor, y el registro deja `full_name` vacío. Falta exigir sesión para leer `ProfInsight` (paso 2 de A-1).
+- Error ×1000 de la armadura **corregido**.
+
+**Decisiones tuyas antes de empezar:**
+1. Cuota diaria de Profe Bot mientras no existan los planes de la Fase 4. **(def.)** 20 preguntas de texto al día por cuenta verificada; los invitados siguen con el bot simulado.
+2. Presupuesto global diario de IA, en MXN, que al agotarse pasa todo al bot simulado. **(def.)** $50 MXN/día, más el límite de gasto mensual en el panel del proveedor.
+3. ¿Exigir correo verificado para usar la IA? (A-3 lo recomienda.) **(def.)** Sí, con el Resend que ya está configurado.
+
+### 0.1 · C-1 / A-2: pago ligado a la reserva y reembolso automático ✅
+
+C-1 completo (Stripe Connect) es parte de la Fase 4. Aquí se deja el cobro apagado y se arreglan las piezas que la Fase 4 y el Pase de Parcial van a reutilizar.
+
+| Archivo | Cambio |
+|---|---|
+| `server/app.ts` (`createCheckoutSession`) | Si la reserva ya tiene una sesión abierta, devolver su URL; si venció, `stripe.checkout.sessions.expire` y crear otra. Pasar `expires_at` a 30 min. La llave de idempotencia deja de depender de `checkoutBucket()` y usa `booking.id` + intento. |
+| `server/store.ts` (`updateRecord`, `removeRecord`, `confirmBookingPayment`) | Bloquear edición y borrado con `status = 'awaiting_payment'`. Rechazar con 409 el borrado de un `TutorProfile` con reservas `confirmed` (C-1, paso 5). |
+| `server/stripeService.ts` | Si el pago llega con `not_found` o `amount_mismatch`: `stripe.refunds.create({ payment_intent })` y `console.error` con el id de sesión. |
+| `server/tests/bookingPayments.test.ts` | Casos nuevos (abajo). |
+
+**Esquema (al final de `schema.sql`):**
+```sql
+ALTER TABLE bookings ADD COLUMN IF NOT EXISTS checkout_expires_at timestamptz;
+ALTER TABLE bookings DROP CONSTRAINT IF EXISTS bookings_status_check;
+ALTER TABLE bookings ADD CONSTRAINT bookings_status_check
+  CHECK (status IN ('pending', 'awaiting_payment', 'confirmed'));
+ALTER TABLE bookings DROP CONSTRAINT IF EXISTS bookings_tutor_id_fkey;
+ALTER TABLE bookings ADD CONSTRAINT bookings_tutor_id_fkey
+  FOREIGN KEY (tutor_id) REFERENCES tutor_profiles(id) ON DELETE RESTRICT;  -- M-8
+```
+
+### 0.2 · A-1: terminar ✅
+
+| Archivo | Cambio |
+|---|---|
+| `server/app.ts` / `server/store.ts` | Leer `ProfInsight` exige sesión (`TutorProfile` sigue público). En la Fase 2 `ProfInsight` desaparece; esto cubre el tiempo intermedio. |
+| `server/tests/security.test.ts` | El GET anónimo de `ProfInsight` responde 401. |
+
+### 0.3 · A-3 / A-4: cuota de IA en la DB y prompt con roles ✅
+
+| Archivo | Cambio |
+|---|---|
+| `server/store.ts` | `consumeAiCall(userId, today)` con `SELECT … FOR UPDATE`, igual que `consume3DCredit`. Contador global del día en `ai_usage_daily`, con costo estimado en centavos. |
+| `server/app.ts` (`profeBot`) | 1) Revisar la cuota antes de llamar al proveedor (429 con mensaje claro). 2) Reglas en un mensaje `system`. 3) El historial lo arma el servidor desde `ai_messages`; el cliente solo manda `conversation_id` y la pregunta. 4) El contexto del ejercicio va delimitado como datos (`<ejercicio>…</ejercicio>`). 5) Si el presupuesto global se agotó, responder `{ fallback: true }` para que el cliente use el bot simulado. |
+| `server/app.ts` (auth) | `POST /auth/verify-email` y el envío del enlace al registrarse. La IA exige `email_verified_at`. |
+| `server/mailer.ts` | Plantilla de verificación. |
+| `server/config.ts` | `AI_DAILY_BUDGET_MXN`, `AI_FREE_DAILY_CALLS`. |
+| `src/lib/askProfeBot.js`, `src/components/tutor/ProfeBot.jsx` | Mandar `conversation_id` en lugar de `history`; mostrar cuota restante y el aviso de verificar el correo. |
+| `.env.example`, `README.md` | Las variables nuevas. |
+
+**Esquema (al final de `schema.sql`):**
+```sql
+ALTER TABLE users ADD COLUMN IF NOT EXISTS email_verified_at timestamptz;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS ai_calls_today integer NOT NULL DEFAULT 0;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS ai_calls_date date;
+
+CREATE TABLE IF NOT EXISTS email_verification_tokens (
+  token_hash text PRIMARY KEY,
+  user_id    uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  expires_at timestamptz NOT NULL
+);
+CREATE TABLE IF NOT EXISTS ai_usage_daily (
+  day        date PRIMARY KEY,
+  calls      integer NOT NULL DEFAULT 0,
+  cost_cents integer NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS ai_conversations (
+  id         uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id    uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  context    text NOT NULL DEFAULT '',
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS ai_messages (
+  id              bigserial PRIMARY KEY,
+  conversation_id uuid NOT NULL REFERENCES ai_conversations(id) ON DELETE CASCADE,
+  role            text NOT NULL CHECK (role IN ('user', 'assistant')),
+  content         text NOT NULL,
+  created_at      timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS ai_messages_conv_idx ON ai_messages (conversation_id, id);
+```
+
+### 0.4 · M-7: Three.js fuera de la portada ✅
+
+| Archivo | Cambio |
+|---|---|
+| `src/components/dashboard/MetricCards.jsx` | Cambiar `Object.keys(SIMS).length` por una constante exportada desde un módulo sin Three.js (`src/components/sims/simIds.js`). |
+| `src/components/sims/registry.jsx` | Cada simulador con `lazy(() => import(…))`. |
+| `vite.config.js:13` | Corregir el comentario. |
+
+### 0.5 · M-5 / M-6: healthcheck, migraciones numeradas y rate limit compartido ✅
+
+| Archivo | Cambio |
+|---|---|
+| `server/app.ts` | `/api/health` hace `SELECT 1` con timeout de 2 s y responde 503 si falla; `/api/live` sin DB. |
+| `server/db.ts` | Sustituir `exec(schema.sql)` por un runner: `pg_advisory_lock`, tabla `schema_migrations`, aplicar en orden los `server/migrations/NNN_*.sql` que falten, cada uno en su transacción. En una DB existente (ya tiene `users`), marcar `001` como aplicado sin ejecutarlo. |
+| `server/migrations/001_base.sql` | `schema.sql` tal como quede después de 0.1 y 0.3. Se borra `schema.sql` y se actualiza `AGENTS.md` para que apunte a `server/migrations/`. |
+| `server/rateLimits.ts` | Store de `express-rate-limit` sobre Postgres (tabla `rate_limit_hits`, `INSERT … ON CONFLICT … RETURNING`), unas 30 líneas, sin dependencia nueva. |
+| `package.json` | `"migrate": "tsx server/migrate.ts"` para el paso de *release* en Railway. |
+
+**Esquema (`002_rate_limits.sql`):**
+```sql
+CREATE TABLE schema_migrations (version text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now());
+CREATE TABLE rate_limit_hits (key text PRIMARY KEY, hits integer NOT NULL, reset_at timestamptz NOT NULL);
+```
+(`schema_migrations` la crea el runner antes de todo; aquí se lista para que quede documentada.)
+
+### Criterios de aceptación (Fase 0) — cubiertos por pruebas automáticas salvo 2 y 4 en Stripe real, y 12 con Postgres real
+
+1. Con `BOOKING_PAYMENTS_ENABLED` sin definir, `NODE_ENV=production` y Stripe configurado, `createCheckoutSession {kind:'booking'}` responde 503.
+2. Dos llamadas a `createCheckoutSession` para la misma reserva en menos de 30 min devuelven la **misma** URL. Pasado `expires_at`, la sesión anterior queda `expired` en Stripe (modo test) antes de crear otra.
+3. `PATCH` y `DELETE` de una reserva `awaiting_payment` responden 409.
+4. Un webhook `checkout.session.completed` de una reserva inexistente o con otro monto genera un reembolso (se ve en el Dashboard de Stripe en modo test) y un `console.error`.
+5. `DELETE /api/entities/TutorProfile/:id` con una reserva `confirmed` responde 409.
+6. `GET /api/entities/ProfInsight` sin token responde 401.
+7. La llamada 21 del día a Profe Bot (cuenta gratuita) responde 429 aunque se repartan entre dos procesos del servidor. Una cuenta sin correo verificado recibe 403.
+8. Un `history` mandado por el cliente se ignora: el payload que sale hacia el proveedor (mock) tiene un mensaje `system` y solo mensajes `user`/`assistant` leídos de `ai_messages`.
+9. Con `ai_usage_daily.cost_cents` por encima del presupuesto, Profe Bot responde `{ fallback: true }` sin llamar al proveedor.
+10. En el build, el chunk de `/` no importa `vendor-three` (revisar `dist/assets/index-*.js` o el reporte de Vite).
+11. Con la DB detenida, `/api/health` responde 503 en menos de 3 s.
+12. Dos procesos que arrancan a la vez sobre la misma DB vacía arrancan los dos sin error, y `schema_migrations` tiene `001` y `002` una sola vez.
+13. Una DB creada con el `schema.sql` actual arranca con el runner sin perder datos.
+
+### Pruebas (Fase 0)
+
+- `server/tests/bookingPayments.test.ts`: misma URL en dos intentos; expiración y recreación; 409 al editar o borrar en `awaiting_payment`; reembolso ante `not_found` y `amount_mismatch` (Stripe mockeado, se verifica la llamada a `refunds.create`); 409 al borrar un perfil con reservas confirmadas.
+- `server/tests/profeBot.test.ts` (nuevo): cuota diaria en la DB con dos instancias de `createApp()` sobre la misma DB; 403 sin correo verificado; el `fetch` al proveedor (mock) recibe `system` + historial del servidor; `history` del cliente ignorado; fallback por presupuesto global.
+- `server/tests/migrations.test.ts` (nuevo): DB vacía → 001 y 002; DB con el esquema viejo → solo 002; dos runners concurrentes → una sola aplicación.
+- `server/tests/security.test.ts`: 401 en `ProfInsight` anónimo; `/api/health` con la DB cerrada responde 503.
+
+### Riesgos (Fase 0)
+
+- **El runner de migraciones toca el arranque de producción.** Probar el caso "DB existente" contra una copia real de Railway (`pg_dump` → una DB temporal) antes de desplegar. *(Automatizado contra el esquema anterior en `infra.test.ts`; falta la copia real.)*
+- Cambiar `profeBot` a `conversation_id` rompe clientes con la versión vieja en caché (PWA). Aceptar `history` durante una versión, ignorándolo, en lugar de responder 400. *(Hecho: `history` se acepta y se ignora.)*
+- La verificación de correo agrega fricción al registro justo antes de la Fase 1. Se puede usar la app sin verificar; solo la IA lo exige.
+
+**Tamaño:** M-L (≈ 8-10 días). 0.2 y 0.4 son S y se pueden desplegar el primer día.
+
+---
+
+## Fase 1 · Reenfoque
+
+**Objetivo:** que un visitante entienda en 5 segundos "pasa el parcial de esta semana", con una sola marca, tres materias y sin módulos que distraigan.
+
+**Decisiones tuyas antes de empezar:**
+1. **Nombre final** (ApoyandoTec, NexxusTech u otro) y resultado de la búsqueda en IMPI. Bloquea la fase: unificarlo cambia `iss`/`aud` del JWT y `TOKEN_KEY`, lo que cierra la sesión de todos. Conviene hacerlo ahora, antes de tener usuarios reales.
+2. **Paleta.** La guinda y dorado del tema "Clásico Tec Saltillo" sugieren afiliación. **(def.)** Quitar ese tema y dejar el resto.
+3. **Laboratorio:** ¿solo los simuladores de las 3 materias o todos? **(def.)** Solo los de las 3 materias, y sin límite diario de 3D (la visión dice "simuladores gratis").
+4. **Aviso de privacidad y términos:** el texto lo debe revisar un abogado. Yo dejo un borrador con las transferencias reales (proveedor de IA, Stripe, Resend, Railway). ¿Publicas con el borrador o esperas la revisión? **(def.)** No se despliega sin la revisión.
+5. Dominio propio para la cuenta demo (sustituye `demo@saltillo.tecnm.mx`).
+
+| Archivo | Cambio |
+|---|---|
+| `src/data/launch.js` (nuevo, 1 línea) | `export const LAUNCH_SUBJECTS = ['fisica-dinamica', 'quimica-general', 'ecuaciones-diferenciales']`. |
+| `src/data/subjects.js`, `src/data/searchIndex.js`, `src/data/examBank.js`, `src/components/dashboard/DailyChallenge.jsx`, `src/pages/Lab.jsx` | Filtrar por `LAUNCH_SUBJECTS`. Los datos de las otras 15 materias se quedan en el repo, sin ruta. |
+| `src/pages/Exam.jsx` | Selector de materia (solo las 3) en lugar de mezclar 11. |
+| `src/App.jsx` | Quitar `/diagnostico` y `/formulario` (ELIMINAR-OCULTAR). Nuevas rutas públicas `/`, `/privacidad` y `/terminos`. El Dashboard pasa a `/inicio`; el que ya tenga sesión entra directo ahí. |
+| `src/pages/Landing.jsx` (nuevo) | "Pasa el parcial de esta semana": las 3 materias, el loop (foto → pista → asesor) **marcado como "próximamente" hasta la Fase 3**, CTA a "Explorar sin cuenta" y "Crear cuenta". Sin Three.js. |
+| `src/pages/Privacidad.jsx`, `src/pages/Terminos.jsx` (nuevos) | Texto estático. |
+| `src/pages/Register.jsx`, `server/validation.ts`, `server/app.ts` | Casilla obligatoria de aceptación; el servidor guarda `terms_accepted_at` y `terms_version`. |
+| `src/components/monetization/AdBanner.jsx` | Borrar, junto con sus usos en `Dashboard.jsx`, `Lab.jsx` y `Asesores.jsx`. |
+| `src/pages/Diagnostico.jsx`, `src/pages/Formulario.jsx` | Borrar (git conserva la historia). `FormulaSheet.jsx` se queda porque lo usa el examen. |
+| `src/components/monetization/PremiumPanel.jsx`, `PaywallModal.jsx`, `src/lib/monetization.js` | Quitar los beneficios que no existen o ya son gratis (riesgo PROFECO) y el paywall de 3D (incluye el bug de `Lab.jsx:92`). Premium queda con lo que sí da hoy, o se oculta hasta la Fase 4 **(def.: ocultar)**. |
+| `server/pricing.ts`, `server/app.ts` (`consume3DCredit`) | Quitar el límite de 3D. |
+| Marca: `index.html`, `public/manifest.json`, `server/mailer.ts`, `server/auth.ts` (`iss`/`aud`), `src/api/apiClient.js` (`TOKEN_KEY`), `src/lib/guestStore.js`, `src/components/AuthLayout.jsx`, `src/components/layout/AppLayout.jsx`, `src/components/dashboard/Hero.jsx`, `src/components/subject/ModuleLesson.jsx`, `src/components/dashboard/DailyChallenge.jsx`, `src/lib/ThemeContext.jsx`, `src/components/settings/StylePanel.jsx`, `package.json`, `README.md`, `server/tests/*` | Un solo nombre. Quitar "Tec Saltillo · UCA", "ITS/UCA", "MI ESTILO ITS" y "Asesor Oficial" (`ApplyTutorDialog.jsx:59`). Aviso "Proyecto no oficial, sin relación con el TecNM" en el pie de toda la app. |
+| `src/components/asesores/ApplyTutorDialog.jsx:61`, `TutorCard.jsx:42` | "Recibes el 85 %" en lugar de "comisión del 85 %". Sin calificaciones se muestra "Nuevo", no 5.0. |
+| `src/pages/Dashboard.jsx` | Reducir a: materia, reto del día, accesos a las 3 materias. "Mi parcial" completo llega en la Fase 2. |
+
+**Esquema (`003_terminos.sql`):**
+```sql
+ALTER TABLE users ADD COLUMN terms_accepted_at timestamptz;
+ALTER TABLE users ADD COLUMN terms_version text;
+ALTER TABLE users DROP COLUMN daily_3d_credits, DROP COLUMN daily_reset_date;
+```
+
+### Criterios de aceptación (Fase 1)
+
+1. `grep -ri` del nombre descartado en `src/`, `server/`, `index.html` y `public/` no encuentra nada.
+2. `grep -ri "tecnm.mx\|oficial\|UCA\|Tec Saltillo"` en `src/` solo encuentra el aviso de "no oficial".
+3. Un visitante sin sesión en `/` ve la landing; en ningún punto ve un formulario de login sin haberlo pedido.
+4. El catálogo, la búsqueda, el examen, el reto del día y el Laboratorio solo muestran las 3 materias. `/materia/calculo-integral` responde la página 404.
+5. `/diagnostico` y `/formulario` responden la página 404; no hay enlaces a ellos.
+6. `POST /api/auth/register` sin `accept_terms: true` responde 400; con él, `terms_accepted_at` queda guardado.
+7. `/privacidad` y `/terminos` cargan sin sesión y la landing y el registro enlazan a ellas.
+8. Un usuario puede abrir el 4.º simulador 3D del día sin paywall.
+9. La landing no carga `vendor-three` ni `vendor-katex`. Lighthouse móvil ≥ 85 en rendimiento.
+
+### Pruebas (Fase 1)
+
+- `server/tests/security.test.ts`: el registro exige `accept_terms`; `iss`/`aud` nuevos (el token con el nombre viejo se rechaza).
+- `server/tests/launch.test.ts` (nuevo, sin DB): `import` de `src/data/*` y verificar que cada lista expuesta solo trae IDs de `LAUNCH_SUBJECTS` y que cada uno existe en `subjects.js`.
+- Manual (checklist en el PR): landing en móvil, registro con la casilla, flujo invitado → materia → pista.
+
+### Riesgos (Fase 1)
+
+- **El contenido de las 3 materias está al 25 %** (2 módulos de 8 temas). Química no tiene simulador ni problema en vivo. La landing no debe prometer cobertura que no existe; producir 6-8 módulos por parcial es trabajo de contenido que corre en paralelo a las Fases 2-3 y no está en esta estimación.
+- Cerrar la sesión de todos al cambiar el JWT. Bajo ahora; caro después.
+- Borrar las otras 15 materias del catálogo puede molestar a usuarios actuales. Se quedan en el repo y se reactivan cambiando una línea.
+
+**Tamaño:** M (≈ 6-8 días, sin contar el texto legal).
+
+---
+
+## Fase 2 · Cátedra → "Formato de evaluación"
+
+**Objetivo:** sustituir los "tips de profes" de texto libre por campos factuales por profe, materia y semestre, con reporte y moderación previa.
+
+**Decisiones tuyas antes de empezar:**
+1. **Nombre del profe:** ¿completo o con iniciales? Afecta el riesgo de daño moral y de datos personales. **(def.)** Nombre completo, sin calificar a la persona; que lo confirme el abogado de la Fase 1.
+2. **Qué hacer con los `ProfInsight` existentes.** **(def.)** Exportarlos a un CSV privado, no migrarlos y borrar la tabla.
+3. **Quién modera** y en cuánto tiempo (ej. 48 h). Hasta la Fase 5 la cola es una página mínima para `role = 'admin'`.
+4. Lista de campos. **(def.)** La de la tabla de abajo; cualquier otro campo debe ser un hecho verificable, no una opinión.
+5. Calendario del semestre (fechas de parciales por defecto). **(def.)** El alumno las captura por profe.
+
+| Archivo | Cambio |
+|---|---|
+| `server/migrations/004_formato_evaluacion.sql` | Tablas de abajo. |
+| `server/store.ts`, `server/validation.ts` | Entidades `Professor` y `EvalFormat` con zod `.strict()`: solo enums, números, booleanos y fechas. **Ningún campo de texto libre**, salvo el nombre del profe (≤ 80 caracteres, sin URL). Lectura pública solo de `status = 'approved'`, sin `created_by_*`. |
+| `server/app.ts` | `POST /api/reports` (cualquier usuario con sesión) y `GET/POST /api/admin/moderation` (solo `role = 'admin'`, middleware `requireAdmin`). |
+| `src/pages/Catedra.jsx` | Reescrita: filtro materia → profe; ficha con ponderaciones (barra), tipo de examen, formulario sí/no, calculadora sí/no, fechas de parciales y "última actualización". Botón "Reportar" con motivos cerrados. Formulario de captura con los mismos campos cerrados. Desaparece la pestaña "Plantillas · exámenes pasados". |
+| `src/pages/admin/Moderacion.jsx` (nuevo) | Lista de pendientes y reportados, con aprobar, rechazar y retirar. |
+| `src/pages/Dashboard.jsx` | "Mi parcial": el alumno elige materia y profe y ve su formato y la cuenta regresiva al siguiente parcial (`user_courses`). |
+| `src/pages/Exam.jsx` | Simulacro con el tipo de reactivos y el tiempo del formato del profe, si existe. |
+| `server/store.ts` (TABLES) | Quitar `ProfInsight`. |
+
+**Esquema (`004_formato_evaluacion.sql`):**
+```sql
+CREATE TABLE professors (
+  id           uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  full_name    text NOT NULL CHECK (char_length(full_name) BETWEEN 3 AND 80),
+  status       text NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'approved', 'rejected')),
+  created_by_id uuid REFERENCES users(id) ON DELETE SET NULL,
+  created_date timestamptz NOT NULL DEFAULT now(),
+  UNIQUE (full_name)
+);
+
+CREATE TABLE eval_formats (
+  id                  uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  professor_id        uuid NOT NULL REFERENCES professors(id) ON DELETE CASCADE,
+  subject_id          text NOT NULL,
+  term                text NOT NULL CHECK (term ~ '^\d{4}-(1|2)$'),        -- 2027-1
+  weight_exam         smallint NOT NULL CHECK (weight_exam BETWEEN 0 AND 100),
+  weight_homework     smallint NOT NULL CHECK (weight_homework BETWEEN 0 AND 100),
+  weight_project      smallint NOT NULL CHECK (weight_project BETWEEN 0 AND 100),
+  weight_other        smallint NOT NULL CHECK (weight_other BETWEEN 0 AND 100),
+  num_parciales       smallint NOT NULL CHECK (num_parciales BETWEEN 1 AND 6),
+  exam_type           text NOT NULL CHECK (exam_type IN ('abierto', 'opcion_multiple', 'mixto', 'oral', 'practico')),
+  allows_formula_sheet text NOT NULL CHECK (allows_formula_sheet IN ('no', 'propio', 'del_profe')),
+  allows_calculator   text NOT NULL CHECK (allows_calculator IN ('no', 'basica', 'cientifica', 'graficadora')),
+  has_extraordinario  boolean,
+  parcial_dates       date[] NOT NULL DEFAULT '{}',
+  status              text NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'approved', 'rejected', 'withdrawn')),
+  created_by_id       uuid REFERENCES users(id) ON DELETE SET NULL,
+  reviewed_by_id      uuid REFERENCES users(id) ON DELETE SET NULL,
+  created_date        timestamptz NOT NULL DEFAULT now(),
+  CHECK (weight_exam + weight_homework + weight_project + weight_other = 100)
+);
+CREATE INDEX eval_formats_lookup_idx ON eval_formats (subject_id, professor_id, term) WHERE status = 'approved';
+
+CREATE TABLE content_reports (
+  id            uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  target_type   text NOT NULL CHECK (target_type IN ('eval_format', 'professor', 'exercise', 'tutor_profile')),
+  target_id     text NOT NULL,
+  reason        text NOT NULL CHECK (reason IN ('dato_falso', 'desactualizado', 'opinion_personal', 'datos_personales', 'error_contenido', 'otro')),
+  status        text NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'resolved', 'dismissed')),
+  created_by_id uuid REFERENCES users(id) ON DELETE SET NULL,
+  created_date  timestamptz NOT NULL DEFAULT now(),
+  UNIQUE (target_type, target_id, created_by_id)
+);
+
+CREATE TABLE user_courses (                                              -- "mi parcial"
+  user_id      uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  subject_id   text NOT NULL,
+  professor_id uuid REFERENCES professors(id) ON DELETE SET NULL,
+  term         text NOT NULL,
+  PRIMARY KEY (user_id, subject_id, term)
+);
+
+DROP TABLE prof_insights;                                                -- tras exportarla (decisión 2)
+```
+
+`target_type = 'exercise'` deja listo el botón "reportar error" en ejercicios que pide la auditoría de producto.
+
+### Criterios de aceptación (Fase 2)
+
+1. `POST` de un `EvalFormat` con cualquier campo extra (por ejemplo `comment`) responde 400; con ponderaciones que no suman 100, también.
+2. Un formato recién capturado no aparece en `GET` público hasta que un admin lo aprueba.
+3. Ninguna respuesta pública de `EvalFormat` ni de `Professor` trae `created_by_*` ni `reviewed_by_*`.
+4. Tres reportes abiertos de un mismo formato lo ocultan automáticamente (`status` vuelve a `pending`) hasta revisión.
+5. Un usuario sin `role = 'admin'` recibe 403 en `/api/admin/*`.
+6. `/catedra` no tiene ningún `<textarea>`.
+7. "Mi parcial" muestra la cuenta regresiva al siguiente parcial del profe elegido.
+
+### Pruebas (Fase 2)
+
+- `server/tests/evalFormat.test.ts` (nuevo): `.strict()` rechaza campos extra; `CHECK` de suma 100; flujo pendiente → aprobado → visible; ocultamiento con 3 reportes; un reporte por usuario y objetivo; 403 de moderación sin admin; la proyección pública no trae autor.
+- `server/tests/migrations.test.ts`: 004 se aplica sobre una DB con `prof_insights` con datos.
+
+### Riesgos (Fase 2)
+
+- **Arranque en frío:** sin formatos capturados, Cátedra se ve vacía. Antes de desplegar, sembrar los profes de las 3 materias a mano (tú o asesores), con la meta de cobertura de la auditoría de producto.
+- Un nombre de profe mal escrito crea duplicados. La moderación fusiona; `UNIQUE (full_name)` evita el duplicado exacto.
+- Aun con campos cerrados, publicar que un profe "no permite calculadora" es un dato sobre su trabajo. Lo cubre la revisión legal de la Fase 1 y el procedimiento de retiro.
+
+**Tamaño:** M (≈ 6-8 días).
+
+---
+
+## Fase 3 · Loop principal "Me atoré"
+
+**Objetivo:** foto del ejercicio → Profe Bot ubica el paso donde falló y da una pista socrática (nunca la solución) → botón "hablar con un asesor que llevó esta materia con este profe".
+
+**Requisitos de entrada:** A-3 y A-4 de la Fase 0 desplegados (cuota en la DB, rol `system`, historial en el servidor). Sin eso no se habilita la subida de fotos.
+
+**Decisiones tuyas antes de empezar:**
+1. **Proveedor y modelo de IA** (ver "Unit economics"). Hoy el código llama a un endpoint compatible con OpenAI (`gpt-4o-mini`). **(def.)** Claude Sonnet 5.5 (`claude-sonnet-5-5`) para el primer turno con foto (transcribir y ubicar el paso), Claude Haiku 5.5 (`claude-haiku-5-5`) para los seguimientos de texto, con el SDK oficial `@anthropic-ai/sdk`. Si la evaluación de la decisión 2 sale bien con Haiku 5.5 para la foto, se usa Haiku 5.5 en todo (unas 20 veces más barato).
+2. **Conjunto de evaluación:** 40-60 fotos reales de ejercicios de las 3 materias, con el paso fallido anotado por un asesor. Sin este conjunto no se puede elegir el modelo con datos ni detectar regresiones. Lo tienes que juntar tú.
+3. **¿Se guardan las fotos?** **(def.)** No. Se procesan en memoria y se descartan; solo se guarda la transcripción en texto. Menos riesgo de datos personales (las fotos traen nombre y matrícula en la hoja) y sin costo de almacenamiento.
+4. **Cuotas de foto por plan**, hasta que existan los planes de la Fase 4. **(def.)** Gratis: 3 fotos/día; seguimientos de texto con la cuota de la Fase 0.
+5. **Escalar a asesor sin cobro** (el cobro llega en la Fase 4): ¿el botón crea una solicitud que el asesor recibe por correo y se arregla fuera de la plataforma, o se muestra "próximamente"? **(def.)** Solicitud sin pago, con el aviso de que el pago en la plataforma llega pronto. El riesgo es que el arreglo se quede en WhatsApp.
+
+| Archivo | Cambio |
+|---|---|
+| `server/app.ts` | `POST /api/functions/stuck` con `express.raw({ type: ['image/jpeg', 'image/png', 'image/webp'], limit: '2mb' })`, fuera del `express.json` de 64 KB. Valida los *magic bytes*, exige sesión, correo verificado y cuota (`consumeAiCall(kind='photo')`). |
+| `server/ai.ts` (nuevo) | Toda la llamada al proveedor sale de `app.ts`. Primer turno: imagen + `subject_id` + profe → salida estructurada `{ pasos_transcritos[], paso_fallido, pista, resultado_final }`. **`resultado_final` nunca se devuelve al cliente**: el servidor rechaza y regenera (una vez) la pista si la contiene, y si vuelve a fallar responde una pista genérica. Seguimientos: solo texto, con la transcripción como contexto (sin volver a mandar la imagen). |
+| `server/store.ts` | Guardar la transcripción en `ai_conversations.context` y el costo real en `ai_usage_daily` a partir de `usage` de la respuesta. |
+| `src/pages/Tutor.jsx`, `src/components/tutor/ProfeBot.jsx` | Botón "Me atoré" → cámara (`<input type="file" accept="image/*" capture="environment">`). Redimensionar en el cliente con `<canvas>` a 1568 px de lado mayor, JPEG 0.8. Mostrar la pista, 👍/👎 y "Hablar con un asesor". |
+| `src/pages/Subject.jsx`, `src/components/subject/ModuleLesson.jsx` | Acceso a "Me atoré" desde cada materia (precarga materia y profe de "mi parcial"). |
+| `server/store.ts`, `server/app.ts` | `tutor_courses`: el asesor declara materia + profe + semestre en que la llevó. `GET /api/tutors?subject_id&professor_id` ordena primero a quien la llevó con ese profe. |
+| `server/app.ts`, `server/mailer.ts` | `GET /api/tutor/bookings` (C-1, paso 3) e índice en `bookings(tutor_id)`; correo al asesor al recibir una solicitud (C-1, paso 4). |
+| `src/pages/Asesores.jsx`, `src/components/asesores/ApplyTutorDialog.jsx` | Captura de materias y profes del asesor; vista "Mis solicitudes" para el asesor. |
+| `src/lib/askProfeBot.js` | Los invitados ven "Crea tu cuenta para subir tu foto" en lugar del bot por palabras clave cuando suben foto. |
+| `scripts/eval-stuck.ts` (nuevo) | Corre el conjunto de evaluación contra `server/ai.ts` y reporta: % de paso fallido correcto, % de pistas que filtran el resultado y costo medio por pista. |
+
+**Esquema (`005_me_atore.sql`):**
+```sql
+ALTER TABLE ai_conversations ADD COLUMN subject_id   text;
+ALTER TABLE ai_conversations ADD COLUMN professor_id uuid REFERENCES professors(id) ON DELETE SET NULL;
+ALTER TABLE ai_conversations ADD COLUMN kind         text NOT NULL DEFAULT 'text' CHECK (kind IN ('text', 'photo'));
+ALTER TABLE ai_conversations ADD COLUMN helpful      boolean;                -- 👍/👎
+ALTER TABLE ai_conversations ADD COLUMN escalated_at timestamptz;
+ALTER TABLE users ADD COLUMN ai_photos_today integer NOT NULL DEFAULT 0;
+
+CREATE TABLE tutor_courses (
+  tutor_id     uuid NOT NULL REFERENCES tutor_profiles(id) ON DELETE CASCADE,
+  subject_id   text NOT NULL,
+  professor_id uuid REFERENCES professors(id) ON DELETE SET NULL,
+  term_taken   text,
+  grade        smallint CHECK (grade BETWEEN 70 AND 100),
+  verified     boolean NOT NULL DEFAULT false,                         -- kárdex revisado (Fase 5)
+  PRIMARY KEY (tutor_id, subject_id)
+);
+CREATE INDEX tutor_courses_match_idx ON tutor_courses (subject_id, professor_id);
+
+ALTER TABLE bookings ADD COLUMN conversation_id uuid REFERENCES ai_conversations(id) ON DELETE SET NULL;
+ALTER TABLE bookings ADD COLUMN scheduled_at timestamptz;
+ALTER TABLE bookings DROP CONSTRAINT bookings_status_check;
+ALTER TABLE bookings ADD CONSTRAINT bookings_status_check
+  CHECK (status IN ('requested', 'pending', 'awaiting_payment', 'confirmed', 'declined'));
+CREATE INDEX bookings_tutor_idx ON bookings (tutor_id);
+```
+
+### Criterios de aceptación (Fase 3)
+
+1. En el conjunto de evaluación: paso fallido correcto en ≥ 70 % de las fotos, y **0 %** de pistas que contengan `resultado_final`. Costo medio por pista con foto ≤ $0.50 MXN.
+2. La respuesta de `/stuck` nunca trae `resultado_final` ni `pasos_transcritos` (se revisa el JSON).
+3. Del momento en que se toma la foto a la pista: p50 ≤ 8 s y p95 ≤ 15 s en 4G.
+4. La 4.ª foto del día en plan gratis responde 429 con un mensaje que explica el límite.
+5. Un archivo que no es imagen, aunque diga `image/jpeg`, responde 415. Uno de más de 2 MB, 413.
+6. En la DB no queda ningún byte de la imagen (se revisan las columnas de `ai_conversations` y `ai_messages`).
+7. "Hablar con un asesor" lista primero a quien llevó esa materia con ese profe; la solicitud le llega por correo al asesor y aparece en su "Mis solicitudes".
+8. Con `BOOKING_PAYMENTS_ENABLED` apagado no hay forma de pagar desde el loop.
+
+### Pruebas (Fase 3)
+
+- `server/tests/stuck.test.ts` (nuevo, proveedor mockeado): 415 con bytes que no son imagen; 413; 401/403/429; la pista que contiene `resultado_final` se regenera y, si vuelve a fallar, se sustituye; la respuesta no trae campos internos; la imagen no se persiste; el costo se suma en `ai_usage_daily`.
+- `server/tests/tutorMatch.test.ts` (nuevo): orden de asesores por materia + profe; el asesor ve sus solicitudes y el alumno no ve las de otros; correo enviado (mailer mockeado).
+- `scripts/eval-stuck.ts` contra el proveedor real, **con tu aprobación porque gasta dinero**, antes de cada cambio de modelo o de prompt.
+
+### Riesgos (Fase 3)
+
+- **Calidad de lectura de letra a mano y fórmulas.** Es el riesgo que define el producto. Por eso el conjunto de evaluación es requisito y no opcional.
+- **Fuga de la solución:** el filtro de `resultado_final` cubre la respuesta numérica, no un desarrollo completo paso a paso. El límite de 40 palabras y el formato estructurado lo acotan; los 👎 se revisan cada semana.
+- **Datos personales en la foto** (nombre, matrícula, cara). Se mitiga no guardándola y declarándolo en el aviso de privacidad (transferencia al proveedor de IA).
+- Fuga de asesorías a WhatsApp mientras no haya pago en la plataforma (decisión 5).
+
+**Tamaño:** L (≈ 12-15 días, más el tiempo de juntar el conjunto de evaluación).
+
+---
+
+## Fase 4 · Monetización
+
+**Objetivo:** Trial de 14 días, Pase de Parcial, Premium semestral, SPEI verificado, asesorías con Stripe Connect y comisión, y política de cancelación y reembolso.
+
+**Requisitos de entrada:** A-2 (checkout ligado y reembolso automático) y A-3 (cuota en la DB). No se cobra un Pase de Parcial sin ellos.
+
+**Decisiones tuyas antes de empezar:**
+1. **Precios** (ver "Unit economics"). **(def.)** Pase de Parcial $69 MXN; Premium semestral $349 MXN.
+2. **Qué incluye cada plan** (cuotas). **(def.)** Gratis 3 fotos/día · Trial = Premium · Pase 15 fotos/día en su materia · Premium 20 fotos/día en las 3 materias.
+3. **Trial:** ¿con o sin tarjeta? **(def.)** Sin tarjeta, una vez por cuenta verificada, se activa con la primera foto. Así no se toca Stripe.
+4. **Premium semestral: ¿suscripción que se renueva o pago único hasta el fin del semestre?** **(def.)** Pago único con fecha de fin fija (calendario del ITS). No hay renovaciones no deseadas, desaparece el riesgo de suscripción duplicada (M-1) y el reembolso es simple. Las fechas de fin de semestre las fijas tú.
+5. **Comisión de asesorías:** ¿la absorbe el asesor (recibe el 85 %) o la paga el alumno como cargo por servicio encima de la tarifa? **(def.)** La paga el alumno; ver "Pago al asesor".
+6. **Contador:** retenciones de ISR/IVA a plataformas digitales que intermedian servicios, y si se emiten CFDI. Bloquea Connect en producción.
+7. **Confirmar que Stripe Connect (cuentas Express) está disponible para una plataforma en México** con asesores en México, y sus cuotas. Si no lo está, el plan B es pagar a los asesores por SPEI desde tu cuenta con conciliación manual, que exige la decisión 6.
+8. **Política de cancelación y reembolso**, revisada por el abogado. **(def.)** Pase y Premium: reembolso completo en las primeras 48 h si se usaron ≤ 3 fotos. Asesoría: reembolso completo si se cancela con ≥ 12 h, o si el asesor no se presenta; 50 % con menos de 12 h.
+
+| Archivo | Cambio |
+|---|---|
+| `server/entitlements.ts` (nuevo) | Una función `planFor(user, subjectId, now)` → `free` · `trial` · `pass` · `premium`, y `quotaFor(plan)`. `consumeAiCall` la usa. Es el único lugar donde se decide el acceso. |
+| `server/app.ts` (`createCheckoutSession`) | `kind: 'pass'` (pago único, `subject_id` en `metadata`) y `kind: 'semester'` (pago único con `ends_at`). Reusa el patrón de A-2: sesión ligada, `expires_at`, reembolso ante discrepancias. Crear o reusar el Customer **antes** del checkout (M-1). Se quita el código de suscripción mensual/anual. |
+| `server/app.ts` (SPEI, M-9) | `payment_method_types: ['card', 'customer_balance']` con `mx_bank_transfer`. El acceso se otorga **solo** con `checkout.session.completed` con `payment_status = 'paid'` o con `checkout.session.async_payment_succeeded`; `async_payment_failed` libera la reserva. Eso es "SPEI verificado". |
+| `server/stripeService.ts` (M-2) | `charge.refunded` y `charge.dispute.created` revocan el Pase o Premium y marcan la reserva `refunded`/`disputed`. `account.updated` actualiza el estado de Connect del asesor. Idempotencia atómica (`INSERT … ON CONFLICT DO NOTHING RETURNING`, B-3). |
+| `server/connect.ts` (nuevo) | Onboarding Express (`accounts.create` + `accountLinks.create`), guardar `stripe_account_id`. Checkout de asesoría con *separate charges and transfers*: se cobra al reservar y se transfiere al asesor (`transfers.create`) cuando la sesión se marca como completada o 24 h después de `scheduled_at` sin disputa. |
+| `server/app.ts` (reservas) | Cancelar y reembolsar según la política; marcar completada (asesor) y confirmar (alumno). Prender `BOOKING_PAYMENTS_ENABLED` solo cuando todo lo anterior pase en modo test. |
+| `src/lib/monetization.js`, `src/components/monetization/PremiumPanel.jsx`, `PaywallModal.jsx`, `BookingDialog.jsx`, `CheckoutSuccess.jsx` | Nuevos planes. El precio se lee de `GET /api/pricing` (B-13) en lugar de estar escrito a mano. El paywall aparece en el loop: al agotar las fotos del día, "Pase de Parcial de <materia> por $69". |
+| `src/pages/Reembolsos.jsx` (nuevo) | Política de cancelación y reembolso; enlazada desde el checkout y los términos. |
+| `src/pages/Asesores.jsx` | Onboarding de Connect para el asesor, estado de pagos, "Marcar como impartida". |
+| `.env.example`, `README.md` | `STRIPE_PRICE_PASS`, `STRIPE_PRICE_SEMESTER`, `SEMESTER_END_DATES`; los eventos nuevos del webhook. |
+
+**Esquema (`006_monetizacion.sql`):**
+```sql
+ALTER TABLE users ADD COLUMN trial_started_at timestamptz;
+ALTER TABLE users ADD COLUMN trial_ends_at    timestamptz;
+
+CREATE TABLE purchases (                                                 -- Pase de Parcial y Premium semestral
+  id                uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id           uuid NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+  kind              text NOT NULL CHECK (kind IN ('pass', 'semester')),
+  subject_id        text,                                                -- obligatorio en 'pass'
+  starts_at         timestamptz NOT NULL,
+  ends_at           timestamptz NOT NULL,
+  amount_cents      integer NOT NULL CHECK (amount_cents > 0),
+  status            text NOT NULL DEFAULT 'awaiting_payment'
+                    CHECK (status IN ('awaiting_payment', 'active', 'refunded', 'disputed', 'expired', 'failed')),
+  stripe_session_id text UNIQUE,
+  stripe_payment_intent_id text UNIQUE,
+  checkout_expires_at timestamptz,
+  created_date      timestamptz NOT NULL DEFAULT now(),
+  CHECK (kind <> 'pass' OR subject_id IS NOT NULL),
+  CHECK (ends_at > starts_at)
+);
+CREATE INDEX purchases_active_idx ON purchases (user_id, ends_at) WHERE status = 'active';
+
+ALTER TABLE tutor_profiles ADD COLUMN stripe_account_id text UNIQUE;
+ALTER TABLE tutor_profiles ADD COLUMN payouts_enabled boolean NOT NULL DEFAULT false;
+ALTER TABLE tutor_profiles ADD COLUMN active boolean NOT NULL DEFAULT true;  -- borrado lógico (C-1, paso 5)
+
+ALTER TABLE bookings ADD COLUMN service_fee_cents  integer;              -- comisión cobrada al alumno
+ALTER TABLE bookings ADD COLUMN tutor_payout_cents integer;
+ALTER TABLE bookings ADD COLUMN stripe_transfer_id text UNIQUE;
+ALTER TABLE bookings ADD COLUMN completed_at timestamptz;
+ALTER TABLE bookings ADD COLUMN cancelled_at timestamptz;
+ALTER TABLE bookings DROP CONSTRAINT bookings_status_check;
+ALTER TABLE bookings ADD CONSTRAINT bookings_status_check CHECK (status IN (
+  'requested', 'pending', 'awaiting_payment', 'confirmed', 'declined',
+  'completed', 'paid_out', 'cancelled', 'refunded', 'disputed'));
+
+ALTER TABLE users DROP COLUMN stripe_subscription_id;                    -- si se elige pago único (decisión 4)
+ALTER TABLE users DROP COLUMN subscription_status;                       -- lo sustituye planFor()
+```
+
+### Criterios de aceptación (Fase 4)
+
+1. **Trial:** una cuenta verificada nueva tiene plan `trial` durante 14 días exactos desde la primera foto, una sola vez. Al día 15 vuelve a `free` sin intervención.
+2. **Pase:** después de pagar con la tarjeta de prueba, `planFor(user, 'quimica-general')` es `pass` y `planFor(user, 'fisica-dinamica')` es `free`. Al vencer `ends_at`, vuelve a `free`.
+3. **Premium semestral:** activo hasta la fecha de fin configurada; no existe ningún cargo recurrente en Stripe.
+4. **SPEI:** con una transferencia de prueba (`customer_balance` en modo test), el acceso **no** se otorga al volver del checkout, sino al llegar `async_payment_succeeded`. Una transferencia fallida deja la compra en `failed`.
+5. **Reembolso:** un reembolso hecho desde el Dashboard revoca el acceso en menos de 1 min (webhook). Una disputa marca la reserva `disputed`.
+6. **Connect:** un asesor sin onboarding completo no se puede reservar con pago. En una asesoría de $150 el alumno paga $172.50; tras `completed`, el asesor recibe una transferencia de $150 (modo test) y la plataforma conserva $22.50 menos la comisión de Stripe.
+7. **Cancelación:** cancelar con ≥ 12 h genera el reembolso completo automático; con menos, el 50 %.
+8. **Precio único:** cambiar el precio en Stripe cambia lo que muestra la UI sin tocar código.
+9. `/reembolsos` existe y el checkout la enlaza.
+
+### Pruebas (Fase 4)
+
+- `server/tests/entitlements.test.ts` (nuevo, sin Stripe): tabla de casos de `planFor` (trial vigente o vencido, pase de otra materia, semestral vigente o vencido, compra reembolsada) y `quotaFor`.
+- `server/tests/purchases.test.ts` (nuevo, Stripe mockeado): checkout de pase con sesión ligada; `completed` con pago asíncrono pendiente no activa; `async_payment_succeeded` activa; `charge.refunded` revoca; el monto distinto reembolsa; idempotencia ante el mismo evento dos veces en paralelo.
+- `server/tests/connect.test.ts` (nuevo): no se reserva con pago a un asesor sin `payouts_enabled`; cálculo de cargo por servicio y pago al asesor en centavos; transferencia solo tras `completed`; cancelación con reembolso total o parcial.
+- Manual en modo test con Stripe CLI (`stripe listen` + `stripe trigger`), con checklist en el PR.
+
+### Riesgos (Fase 4)
+
+- **Disponibilidad y costo de Connect en México** (decisión 7). Si las cuotas por cuenta activa o por transferencia son fijas, se comen la comisión de asesorías baratas; hay que verificarlo antes de construir.
+- **Fiscal:** sin la opinión del contador (decisión 6), no se prende el cobro de asesorías en producción.
+- Quitar la suscripción mensual/anual afecta a quien ya pague Premium. Revisar en Stripe si hay suscripciones activas y migrarlas a mano antes de desplegar.
+- La conciliación de SPEI depende de los webhooks; si el webhook falla, el alumno pagó y no tiene acceso. `verifyStripeSession` sigue como respaldo y el panel de la Fase 5 muestra las compras atoradas.
+
+**Tamaño:** L (≈ 12-15 días).
+
+---
+
+## Fase 5 · Panel de admin y analytics del embudo
+
+**Objetivo:** operar sin SQL a mano (moderación, asesores, pagos) y medir el embudo visita → registro → primera duda resuelta → pago.
+
+**Decisiones tuyas antes de empezar:**
+1. **Quiénes son admin** (se fija `users.role = 'admin'` por SQL; no hay UI para promover a nadie).
+2. **Cómo se verifica a un asesor** (kárdex, constancia, entrevista) y qué se muestra al alumno como "verificado".
+3. **Analytics propio o de terceros.** **(def.)** Tabla de eventos propia en Postgres: sin SDK, sin cookies de terceros, sin cambio en el aviso de privacidad. Si más adelante se necesitan mapas de calor o grabaciones, se evalúa un servicio aparte.
+4. **Qué cuenta como "primera duda resuelta".** **(def.)** Una pista con 👍, o un ejercicio correcto después de una pista, dentro de la misma conversación.
+
+| Archivo | Cambio |
+|---|---|
+| `server/app.ts` (`requireAdmin`, ya existe desde la Fase 2) | `/api/admin/*`: moderación (de la Fase 2, ampliada con reportes de ejercicios), asesores (aprobar, verificar `tutor_courses`, desactivar), pagos (compras atoradas en `awaiting_payment` > 1 h, reservas `disputed`, transferencias pendientes, reembolso manual) y embudo. Cada acción queda en `admin_actions`. |
+| `src/pages/admin/*.jsx` | `Moderacion`, `Asesores`, `Pagos` y `Embudo`, detrás de `ProtectedRoute` con rol. |
+| `server/app.ts` (`POST /api/events`) | Recibe eventos con nombre de una lista cerrada; sin sesión usa un `anon_id` aleatorio de `localStorage`, que se liga al `user_id` al registrarse. Rate limit propio. |
+| `src/lib/track.js` (nuevo, ~15 líneas) | `track(name, props)` con `navigator.sendBeacon`. Llamadas en: landing vista, registro completo, foto subida, pista recibida, 👍, escalado a asesor, checkout iniciado y pago completado (este último lo registra el servidor desde el webhook, no el cliente). |
+| `server/migrations/007_admin_analytics.sql` | Tablas y vista de abajo. |
+| `src/pages/Encuesta.jsx` o un modal | "¿Pasaste el parcial?" una vez pasada la fecha del parcial de "mi parcial": la métrica estrella de la auditoría de producto. |
+
+**Esquema (`007_admin_analytics.sql`):**
+```sql
+CREATE TABLE admin_actions (
+  id          bigserial PRIMARY KEY,
+  admin_id    uuid NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+  action      text NOT NULL,
+  target_type text NOT NULL,
+  target_id   text NOT NULL,
+  detail      jsonb,
+  created_at  timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE events (
+  id         bigserial PRIMARY KEY,
+  name       text NOT NULL CHECK (name IN ('landing_view', 'signup', 'photo_uploaded', 'hint_received',
+                                           'hint_helpful', 'escalated', 'checkout_started', 'paid', 'parcial_survey')),
+  anon_id    text,
+  user_id    uuid REFERENCES users(id) ON DELETE SET NULL,
+  props      jsonb NOT NULL DEFAULT '{}',
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX events_name_time_idx ON events (name, created_at);
+CREATE INDEX events_user_idx ON events (user_id) WHERE user_id IS NOT NULL;
+
+CREATE VIEW funnel_weekly AS
+SELECT date_trunc('week', created_at) AS week,
+       count(DISTINCT coalesce(user_id::text, anon_id)) FILTER (WHERE name = 'landing_view')  AS visitas,
+       count(DISTINCT user_id) FILTER (WHERE name = 'signup')                                  AS registros,
+       count(DISTINCT user_id) FILTER (WHERE name = 'hint_helpful')                            AS primera_duda_resuelta,
+       count(DISTINCT user_id) FILTER (WHERE name = 'paid')                                    AS pagos
+FROM events GROUP BY 1;
+
+CREATE TABLE parcial_surveys (
+  user_id    uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  subject_id text NOT NULL,
+  term       text NOT NULL,
+  passed     boolean NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (user_id, subject_id, term)
+);
+```
+
+### Criterios de aceptación (Fase 5)
+
+1. Un usuario sin `role = 'admin'` recibe 403 en todo `/api/admin/*` y no ve las rutas `/admin/*`.
+2. Toda acción de admin (aprobar, rechazar, verificar, reembolsar) deja una fila en `admin_actions`.
+3. Una compra en `awaiting_payment` por más de 1 h aparece en "Pagos" con un botón para consultarla en Stripe y reintentar la entrega.
+4. Recorrer el embudo completo con una cuenta nueva (landing → registro → foto → 👍 → pago en modo test) suma 1 en cada columna de `funnel_weekly`, y el `anon_id` de la visita queda ligado al `user_id`.
+5. `POST /api/events` con un nombre fuera de la lista responde 400.
+6. El evento `paid` lo escribe el webhook, no el cliente: un `POST /api/events {name:'paid'}` responde 400.
+7. "Embudo" muestra las 4 etapas por semana y la tasa de conversión entre etapas.
+
+### Pruebas (Fase 5)
+
+- `server/tests/admin.test.ts` (nuevo): 403 sin rol; auditoría en `admin_actions`; verificación de `tutor_courses`; lista de compras atoradas.
+- `server/tests/events.test.ts` (nuevo): lista cerrada; `paid` rechazado desde el cliente; liga de `anon_id` a `user_id` al registrarse; la vista `funnel_weekly` cuenta bien un recorrido sembrado.
+
+### Riesgos (Fase 5)
+
+- La tabla `events` crece sin límite. Con el volumen de lanzamiento no importa; si pasa de unos millones de filas, se particiona por mes o se borra lo de más de 12 meses.
+- Un panel de pagos con botón de reembolso es un blanco: la cuenta admin debe tener contraseña fuerte, y vale la pena exigir reautenticación para reembolsar.
+- Las métricas autodeclaradas (encuesta de "¿pasaste?") tienen sesgo de respuesta; leerlas como tendencia, no como dato exacto.
+
+**Tamaño:** M (≈ 6-8 días).
+
+---
+
+## Unit economics
+
+Tipo de cambio supuesto: **$18 MXN por US$1**. Todos los precios de proveedores deben verificarse contra su página de precios el día que se fijen los precios propios.
+
+### 1. Costo de IA por pista con foto
+
+**Supuestos por pista con foto (primer turno):**
+- Imagen redimensionada a ≤ 1568 px de lado mayor. En Claude una imagen cuesta aproximadamente `ancho × alto / 750` tokens, unos **1,600 tokens** como máximo a ese tamaño. Medir con `count_tokens` en la Fase 3.
+- Prompt de sistema ~600 tokens, contexto de materia y profe ~300, pregunta y formato ~500. **Entrada total ≈ 3,000 tokens.**
+- Salida: transcripción de pasos + paso fallido + pista + `resultado_final` interno + razonamiento con esfuerzo bajo. **Salida ≈ 900 tokens.**
+- Seguimiento de texto (sin imagen, con la transcripción como contexto): ≈ 2,000 de entrada y 400 de salida.
+
+| Modelo | Entrada / salida (US$ por millón) | Pista con foto | Seguimiento de texto |
+|---|---|---|---|
+| Claude Haiku 5.5 (`claude-haiku-5-5`) | $0.10 / $0.50 | US$0.00075 ≈ **$0.014 MXN** | ≈ $0.007 MXN |
+| Claude Sonnet 5.5 (`claude-sonnet-5-5`) | $2 / $10 | US$0.015 ≈ **$0.27 MXN** | ≈ $0.14 MXN |
+| Claude Opus 5.5 (`claude-opus-5-5`) | $4 / $20 | US$0.030 ≈ **$0.54 MXN** | ≈ $0.29 MXN |
+| `gpt-4o-mini` (configuración actual) | — | Verificar: en ese modelo las imágenes se cobran con un multiplicador de tokens, así que la foto no sale tan barata como el texto. | — |
+
+**Recomendación:** Sonnet 5.5 para el turno con foto y Haiku 5.5 para los seguimientos (la decisión 1 de la Fase 3). Un ejercicio típico (1 foto + 3 seguimientos) cuesta **≈ $0.29 MXN**. Si la evaluación con fotos reales sale bien con Haiku 5.5, el ejercicio baja a **≈ $0.04 MXN** y la IA deja de importar en el costo.
+
+**Peor caso por plan (todas las cuotas agotadas todos los días, Sonnet en la foto):**
+
+| Plan | Cuota de fotos | Peor caso | Uso esperado (supuesto) |
+|---|---|---|---|
+| Pase de Parcial (14 días) | 15/día | 14 × 15 × $0.29 ≈ **$61 MXN** | ~35 ejercicios ≈ **$10 MXN** |
+| Premium semestral (5 meses) | 20/día | ~100 días × 20 × $0.29 ≈ $580 MXN | ~300 ejercicios ≈ **$90 MXN** |
+| Gratis | 3/día | 3 × $0.29 ≈ $0.87 MXN por usuario activo al día | — |
+
+El peor caso es la razón de A-3: sin cuota en la DB no hay techo. Con Haiku 5.5 todos estos montos se dividen entre ~20.
+
+### 2. Costos del Excel que no corresponden al stack real
+
+El stack real es: Express + React servidos por **un solo servicio en Railway**, **Postgres de Railway**, autenticación propia con JWT, **Resend** para correo, **Stripe** para cobros, simuladores con Three.js y fórmulas con KaTeX (open source, en el navegador) y un proveedor de IA por API.
+
+| Concepto del Excel | MXN/mes | Veredicto | Costo real |
+|---|---|---|---|
+| Servidor VPS | 450 | **No corresponde.** No hay VPS; es Railway. | Railway, abajo |
+| Hosting y SSL | 350 | **No corresponde.** Railway sirve el frontend y da el SSL. | 0 |
+| Base de datos PostgreSQL | 300 | **Duplicado.** El Postgres de Railway se cobra por uso dentro de la misma factura. | dentro de Railway |
+| Railway (app + Postgres) | — | **Falta en el Excel.** | ~360 (supuesto: US$20; ver la factura real) |
+| Almacenamiento nube/CDN | 250 | **No corresponde.** No se guardan archivos; la Fase 3 descarta las fotos. | 0 |
+| Motor de simulación / APIs matemáticas | 500 | **No corresponde.** Three.js corre en el navegador del alumno. | 0 |
+| Licencia de ecuaciones/gráficas | 50 | **No corresponde.** KaTeX es libre (MIT). | 0 |
+| Supabase / autenticación | 500 | **No corresponde.** La autenticación es propia (JWT + scrypt en Postgres). | 0 |
+| Correo transaccional | — | **Falta.** Resend tiene un nivel gratuito suficiente para el lanzamiento. | 0 |
+| Dominio | 30 | Corresponde. | 30 |
+| API IA | 300 | **Mal modelado.** "5 M tokens × $60 por millón" no corresponde a ningún modelo del plan; el costo real depende del número de pistas, no de un monto fijo. | Por pista (sección 1) |
+| Comisión de pasarela | 8.50 por transacción | **Mal modelado.** Stripe en México cobra un porcentaje más un fijo, más IVA (supuesto: 3.6 % + $3 MXN + IVA; verificar), no un monto plano. En una asesoría de $172.50 son ≈ $10.70. | % por venta |
+| Electricidad, internet, agua, papelería | 937.60 | **No son del servicio.** Son gastos del hogar u oficina. Inclúyelos solo si de verdad pagas un espacio para el proyecto. | 0 (o el prorrateo real) |
+| Software de diseño/colaboración | 420 | **Sin evidencia** en el repo. Inclúyelo solo si pagas una licencia concreta. | ? |
+| Amortización del desarrollo y del equipo | 829.17 | Costo económico válido, aunque no es salida de caja. | 829.17 |
+| Contabilidad | — | **Falta, y la Fase 4 la exige.** | ~800 (supuesto; cotizar) |
+| Tarifa docente $87.50/h y paquetes de 3 y 6 h | — | **No corresponde al modelo.** La visión es pago por sesión a asesores del ITS con comisión, no paquetes con docente asalariado. $87.50/h está por debajo de cualquier tarifa de asesoría y parece venir de creación de contenido. | Sección 4 |
+| Únicos (no mensuales) | — | **Faltan:** registro de marca en el IMPI y revisión legal del aviso de privacidad, términos y política de reembolso. | Cotizar |
+
+**Fijos mensuales reales:** Railway 360 + dominio 30 + contador 800 + amortizaciones 829 = **≈ $2,019 MXN/mes** (de los cuales ≈ $1,190 son salida de caja). El Excel dice $4,617: la diferencia viene casi toda de servicios que el stack no usa.
+
+### 3. Precio mínimo del Pase de Parcial y del Premium semestral
+
+**Supuestos:**
+- Los 75 clientes por mes del Excel como volumen de referencia.
+- Los costos fijos de 12 meses se cubren con ~9.5 meses con clases (sin vacaciones): fijo por cliente y mes activo = 2,019 × 12 / 9.5 / 75 ≈ **$34 MXN**.
+- Comisión de Stripe = 1.16 × (3.6 % × precio + $3).
+- IA con el uso esperado de la sección 1 (Sonnet en la foto).
+
+| | Pase de Parcial | Premium semestral |
+|---|---|---|
+| Fijos a cubrir | $34 (un mes activo) | $170 (5 meses) |
+| IA esperada | $10 | $90 |
+| **Precio mínimo (punto de equilibrio)** | **≈ $50 MXN** | **≈ $275 MXN** |
+| Precio recomendado | **$69 MXN** | **$349 MXN** |
+| Margen de contribución al precio recomendado | ≈ $53 por pase | ≈ $241 por semestre |
+| Con los fijos del Excel ($4,617) el mínimo sería | ≈ $95 | ≈ $503 |
+
+**Por qué esos precios:**
+- **$69 el Pase** deja margen para reembolsos y para los meses sin parciales, y sigue por debajo de una hora de asesoría informal: es la compra de impulso en la semana del examen.
+- **$349 el Premium semestral** tiene que ser claramente mejor que comprar pases. Con 3 materias y ~3 parciales cada una, son hasta 9 pases ($621); el semestral cuesta menos que 6 pases.
+- **Punto de equilibrio con los fijos reales** (≈ $2,550 por mes con clases): ≈ 48 pases al mes, o ≈ 53 semestrales vendidos por semestre. Con los fijos del Excel harían falta ≈ 111 pases al mes.
+- Con Haiku 5.5 en la foto el mínimo del Pase baja a ≈ $41 y el del semestral a ≈ $195; los fijos dominan.
+
+### 4. Pago al asesor por hora
+
+Lo que el asesor compara es lo que **le queda** contra lo que cobra por WhatsApp, donde no hay comisión. Si absorbe el 15 %, gana menos que en informal y no tiene razón para usar la plataforma. Por eso la recomendación (decisión 5 de la Fase 4) es que **el asesor fije su tarifa y la reciba completa, y que el alumno pague un cargo por servicio del 15 % encima**. El alumno paga más que en WhatsApp a cambio de: asesor que llevó la materia con su profe, pago protegido y reembolso si el asesor no llega.
+
+La tarifa informal del ITS sale de tu validación de mercado; la tabla usa tres valores de referencia.
+
+| Tarifa del asesor (= lo que recibe) | Paga el alumno | Comisión de Stripe (supuesto) | Neto de la plataforma por hora |
+|---|---|---|---|
+| $120 | $138.00 | ≈ $9.24 | ≈ $8.76 |
+| $150 | $172.50 | ≈ $10.68 | ≈ $11.82 |
+| $200 | $230.00 | ≈ $13.08 | ≈ $16.92 |
+
+- **Tarifa mínima recomendada: $120/h**, y reservas de mínimo 1 h. Por debajo de eso, la comisión fija de Stripe (y la de Connect, si es por transferencia) se come casi todo el neto.
+- **Las cuotas de Connect pueden borrar este margen.** Si Connect cobra un monto fijo por cuenta activa al mes o por transferencia, una asesoría de $120 puede dejar pérdida. Verificarlo es la decisión 7 de la Fase 4, antes de construir.
+- La asesoría no es el negocio que cubre los fijos (≈ $12 por hora). Su papel es el loop: es la razón para pagar el Pase cuando la pista no alcanza. Lo que cubre los fijos son el Pase y el semestral.
+
+---
+
+## Resumen de decisiones que te tocan
+
+| Antes de | Decisión |
+|---|---|
+| Fase 0 | Cuota diaria de IA gratuita · presupuesto global diario · exigir correo verificado |
+| Fase 1 | **Nombre final + IMPI** · paleta · simuladores del Lab · revisión legal del aviso y los términos · dominio de la demo |
+| Fase 2 | Nombre completo o iniciales del profe · qué hacer con los tips existentes · quién modera y en cuánto tiempo · lista de campos |
+| Fase 3 | **Proveedor y modelo de IA** · **conjunto de evaluación con fotos reales** · guardar o no las fotos · cuota de fotos gratis · solicitud a asesor sin pago |
+| Fase 4 | **Precios** · cuotas por plan · trial con o sin tarjeta · semestral como pago único o suscripción · quién paga la comisión · **contador** · **Connect en México** · política de reembolso |
+| Fase 5 | Quiénes son admin · cómo se verifica a un asesor · analytics propio o de terceros · qué cuenta como "duda resuelta" |
+
+---
+
+## Fase 0: verificación manual
+
+Lo que las pruebas automáticas no cubren porque necesita Stripe en modo test, correo real o Postgres real.
+
+1. **Migraciones sobre la base de producción.** Haz un `pg_dump` de Railway, restáuralo en una base temporal y arranca la app con `DATABASE_URL` apuntando ahí. El log debe decir `[db] Migraciones aplicadas: 001_base.sql, 002_fase0_pagos_e_ia.sql, 003_rate_limits.sql`, y `SELECT * FROM schema_migrations` debe tener `001`, `002` y `003`. Reinicia y comprueba que no aplica nada.
+2. **Dos réplicas a la vez** (si piensas escalar): en Railway sube a 2 réplicas y redespliega. Las dos deben arrancar sin error de `pg_type_typname_nsp_index`.
+3. **Webhook:** agrega `checkout.session.expired` y `checkout.session.async_payment_failed` al endpoint del Dashboard de Stripe.
+4. **Checkout de reserva en modo test** (con `BOOKING_PAYMENTS_ENABLED=true` solo en un entorno de prueba):
+   - Abre el pago, regresa y pulsa "Pagar" otra vez: debe abrir la **misma** página de Stripe.
+   - Mientras está abierta, intenta cambiar la fecha o borrar la reserva: debe rechazarlo.
+   - Paga con `4242 4242 4242 4242`: la reserva queda confirmada.
+   - Con `stripe trigger checkout.session.completed` editando `metadata.booking_id` a una reserva inexistente, debe aparecer un reembolso en el Dashboard.
+   - Deja vencer una sesión (o expírala desde el Dashboard): la reserva vuelve a editable.
+5. **Correo de verificación** con Resend real: regístrate, abre el enlace y pregunta algo a Profe Bot. Prueba el botón "Reenviar el correo de confirmación" con una cuenta sin verificar.
+6. **Cuentas existentes:** todos los usuarios actuales quedan **sin verificar** y Profe Bot les pedirá confirmar el correo. Para la cuenta demo (su dominio no recibe correo), márcala a mano: `UPDATE users SET email_verified_at = now() WHERE email = 'demo@saltillo.tecnm.mx';`
+7. **Cuota y presupuesto:** con `AI_DAILY_BUDGET_MXN=0.01` en un entorno de prueba, la segunda pregunta del día debe responder en "modo demo". Pon también el límite de gasto mensual en el panel del proveedor de IA.
+8. **Portada en el celular:** abre `/` con la red en "Fast 4G" en las DevTools. En la pestaña Network no debe descargarse ningún `vendor-three-*.js` hasta abrir un simulador.
+9. **Simuladores:** abre Laboratorio, una materia con simulador y un problema en vivo. Cada simulador debe mostrar "Cargando simulador…" un instante y luego funcionar igual que antes.
+10. **Healthcheck:** confirma que el healthcheck de Railway apunta a `/api/health` (ahora puede responder 503 si la base no contesta).

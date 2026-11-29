@@ -23,17 +23,18 @@ process.env.STRIPE_PRICE_MONTHLY = 'price_monthly_test';
 process.env.STRIPE_PRICE_ANNUAL = 'price_annual_test';
 
 const { createApp } = await import('../app.js');
-const { setResetEmailTransport } = await import('../mailer.js');
+const { setMailTransport } = await import('../mailer.js');
 const store = await import('../store.js');
 const { createAccessToken } = await import('../auth.js');
+const { db } = await import('../db.js');
 
 let baseUrl = '';
 let server: ReturnType<ReturnType<typeof createApp>['listen']>;
 const sentEmails: Array<{ to: string; resetUrl: string }> = [];
 
 before(() => {
-  setResetEmailTransport(async (to, resetUrl) => {
-    sentEmails.push({ to, resetUrl });
+  setMailTransport(async (mail) => {
+    if (mail.kind === 'reset') sentEmails.push({ to: mail.to, resetUrl: mail.link });
   });
   server = createApp().listen(0);
   baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
@@ -62,6 +63,8 @@ async function call(
 
 let counter = 0;
 async function register(prefix = 'user') {
+  // Esta suite crea más de 30 cuentas desde la misma IP; el límite de registro no es lo que se prueba aquí.
+  await db.query("DELETE FROM rate_limit_hits WHERE key LIKE 'register|%'");
   const email = `${prefix}${++counter}@example.com`;
   const reply = await call('POST', '/api/auth/register', { body: { email, password: 'Sup3rSecret!' } });
   assert.equal(reply.status, 201, JSON.stringify(reply.body));
@@ -286,6 +289,27 @@ describe('4. Manipulación de reservas (Bookings)', () => {
     assert.equal((await call('DELETE', `/api/entities/Booking/${booking.id}`, { token: student.token })).status, 409);
     assert.equal((await call('PATCH', `/api/entities/Booking/${booking.id}`, { token: student.token, body: { date: futureDate() } })).status, 409);
   });
+
+  it('un asesor con reservas pagadas no puede borrar su perfil; sin ellas sí (C-1, M-8)', async () => {
+    const { tutor, profile } = await tutorWithRate(300);
+    const student = await register('student');
+    const booking = (await call('POST', '/api/entities/Booking', {
+      token: student.token, body: { tutor_id: profile.id, date: futureDate(), hours: 1 },
+    })).body;
+    assert.equal(await store.confirmBookingPayment(booking.id, student.id, 'cs_paid_tutor', 30_000), 'confirmed');
+    const blocked = await call('DELETE', `/api/entities/TutorProfile/${profile.id}`, { token: tutor.token });
+    assert.equal(blocked.status, 409);
+    const mine = await call('GET', `/api/entities/Booking/${booking.id}`, { token: student.token });
+    assert.equal(mine.body.tutor_id, profile.id, 'la reserva pagada conserva a su asesor');
+
+    // Un perfil con solo solicitudes sin pagar sí se puede borrar; las solicitudes se van con él.
+    const other = await tutorWithRate(200);
+    const pending = (await call('POST', '/api/entities/Booking', {
+      token: student.token, body: { tutor_id: other.profile.id, date: futureDate(), hours: 1 },
+    })).body;
+    assert.equal((await call('DELETE', `/api/entities/TutorProfile/${other.profile.id}`, { token: other.tutor.token })).status, 204);
+    assert.equal((await call('GET', `/api/entities/Booking/${pending.id}`, { token: student.token })).status, 404);
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -327,7 +351,8 @@ describe('6. CORS y errores', () => {
     const reply = await call('POST', '/api/auth/login', { raw: '{"email": ' });
     assert.equal(reply.status, 400);
     assert.deepEqual(Object.keys(reply.body), ['error']);
-    const filter = await call('GET', `/api/entities/ProfInsight?query=${encodeURIComponent('{oops')}`);
+    const { token } = await register();
+    const filter = await call('GET', `/api/entities/ProfInsight?query=${encodeURIComponent('{oops')}`, { token });
     assert.equal(filter.status, 400);
   });
 
@@ -336,9 +361,9 @@ describe('6. CORS y errores', () => {
     await call('POST', '/api/entities/ProfInsight', {
       token: author.token, body: { subject_id: 'calculo', kind: 'tip', title: 'Tip', body: 'Contenido' },
     });
-    const probe = await call('GET', `/api/entities/ProfInsight?query=${encodeURIComponent(JSON.stringify({ created_by: author.email }))}`);
+    const probe = await call('GET', `/api/entities/ProfInsight?query=${encodeURIComponent(JSON.stringify({ created_by: author.email }))}`, { token: author.token });
     assert.equal(probe.status, 400);
-    const list = await call('GET', '/api/entities/ProfInsight');
+    const list = await call('GET', '/api/entities/ProfInsight', { token: author.token });
     assert.ok(list.body.length >= 1);
     for (const item of list.body) {
       assert.ok(!('created_by' in item), 'el correo del autor no debe salir');
@@ -360,17 +385,24 @@ describe('6. CORS y errores', () => {
     });
     assert.equal(tutor.status, 201);
 
+    // A-1: Cátedra ya no se lee sin sesión (ni el listado ni un registro suelto).
+    assert.equal((await call('GET', '/api/entities/ProfInsight?limit=500')).status, 401);
+    assert.equal((await call('GET', `/api/entities/ProfInsight/${insight.body.id}`)).status, 401);
+    const viewer = await register('viewer');
+
     for (const entity of ['ProfInsight', 'TutorProfile']) {
-      const anonymous = await call('GET', `/api/entities/${entity}?limit=500`);
+      const reader = entity === 'ProfInsight' ? viewer.token : undefined; // Asesores sigue siendo público
+      const listed = await call('GET', `/api/entities/${entity}?limit=500`, { token: reader });
       const logged = await call('GET', `/api/entities/${entity}?limit=500`, { token: author.token });
-      const single = await call('GET', `/api/entities/${entity}/${entity === 'ProfInsight' ? insight.body.id : tutor.body.id}`);
-      for (const item of [...anonymous.body, ...logged.body, single.body]) {
+      const single = await call('GET', `/api/entities/${entity}/${entity === 'ProfInsight' ? insight.body.id : tutor.body.id}`, { token: reader });
+      assert.equal(listed.status, 200);
+      for (const item of [...listed.body, ...logged.body, single.body]) {
         assert.ok(!('created_by_id' in item) && !('created_by_name' in item), `${entity} expone al autor`);
         assert.ok(!JSON.stringify(item).includes(author.id));
       }
-      const byAuthor = await call('GET', `/api/entities/${entity}?query=${encodeURIComponent(JSON.stringify({ created_by_id: author.id }))}`);
+      const byAuthor = await call('GET', `/api/entities/${entity}?query=${encodeURIComponent(JSON.stringify({ created_by_id: author.id }))}`, { token: viewer.token });
       assert.equal(byAuthor.status, 400, `${entity} permite filtrar por autor`);
-      const sorted = await call('GET', `/api/entities/${entity}?sort=-created_by_name`);
+      const sorted = await call('GET', `/api/entities/${entity}?sort=-created_by_name`, { token: viewer.token });
       assert.equal(sorted.status, 400, `${entity} permite ordenar por autor`);
     }
     assert.ok(!('created_by_id' in insight.body) && !('created_by_id' in tutor.body));
