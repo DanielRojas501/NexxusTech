@@ -413,8 +413,16 @@ const FORMAT_COLUMNS = `f.id, f.professor_id, p.full_name AS professor_name, f.s
   f.parcial_dates::text[] AS parcial_dates, f.created_date`; // text[]: con pg, date[] llegaría como objetos Date en UTC
 /** Un formato visible: aprobado y de un profe aprobado. */
 const PUBLIC_FORMAT = "f.status = 'approved' AND p.status = 'approved'";
-/** Reportes abiertos con los que un formato o un profe vuelve a revisión hasta que un admin decida. */
+/**
+ * Reportes abiertos de cuentas con correo verificado con los que un formato vuelve a revisión hasta
+ * que un admin decida. Solo cuentan las verificadas: crear tres cuentas desechables no basta para
+ * ocultar algo. Los profes nunca se ocultan solos (arrastrarían todos sus formatos): solo se marcan.
+ */
 export const REPORTS_TO_HIDE = 3;
+/** Tope de reportes abiertos por persona: nadie puede inundar la cola de moderación. */
+const MAX_OPEN_REPORTS_PER_USER = 20;
+/** Ids de ejercicio ("materia:módulo:ejercicio"); no hay tabla, así que al menos se valida la forma. */
+const EXERCISE_ID = /^[a-z0-9-]{1,40}(:[a-z0-9-]{1,40}){0,3}$/;
 /** Tope de capturas sin revisar por persona: evita que alguien llene la cola de moderación. */
 const MAX_PENDING_PER_USER = 10;
 
@@ -503,26 +511,38 @@ export function createReport(
 ): Promise<{ hidden: boolean }> {
   // Minúsculas: un UUID en mayúsculas no debe contar como otro objetivo (ni saltarse "uno por persona").
   const targetId = input.target_id.toLowerCase();
+  const notFound = () => httpError(404, 'No encontramos lo que quieres reportar.');
   return db.tx(async (q) => {
-    const table = input.target_type === 'eval_format' ? 'eval_formats' : input.target_type === 'professor' ? 'professors' : null;
+    if (!(await lockUser(q, userId))) throw httpError(401, 'Sesión no válida.');
+    const [{ mine }] = await q(
+      "SELECT count(*)::int AS mine FROM content_reports WHERE created_by_id = $1 AND status = 'open'",
+      [userId],
+    );
+    if (mine >= MAX_OPEN_REPORTS_PER_USER) throw httpError(429, 'Tienes muchos reportes en revisión. Espera a que los atendamos.');
+
+    // Solo se reporta lo que existe y está publicado: todo lo `pending` con reportes abiertos fue ocultado por ellos.
+    const table = ({ eval_format: 'eval_formats', professor: 'professors', tutor_profile: 'tutor_profiles' } as Record<string, string>)[input.target_type];
     if (table) {
-      // Solo se reporta lo publicado: así, todo lo `pending` con reportes abiertos fue ocultado por ellos.
-      if (!UUID.test(targetId)) throw httpError(404, 'No encontramos lo que quieres reportar.');
-      const [target] = await q(`SELECT id FROM ${table} WHERE id = $1 AND status = 'approved' FOR UPDATE`, [targetId]);
-      if (!target) throw httpError(404, 'No encontramos lo que quieres reportar.');
+      if (!UUID.test(targetId)) throw notFound();
+      const status = table === 'tutor_profiles' ? '' : "AND status = 'approved'";
+      const [target] = await q(`SELECT id FROM ${table} WHERE id = $1 ${status} FOR UPDATE`, [targetId]);
+      if (!target) throw notFound();
+    } else if (!EXERCISE_ID.test(targetId)) {
+      throw notFound();
     }
     await q(
       `INSERT INTO content_reports (target_type, target_id, reason, created_by_id) VALUES ($1, $2, $3, $4)
        ON CONFLICT (target_type, target_id, created_by_id) DO NOTHING`,
       [input.target_type, targetId, input.reason, userId],
     );
-    if (!table) return { hidden: false };
+    if (input.target_type !== 'eval_format') return { hidden: false };
     const [{ open }] = await q(
-      "SELECT count(*)::int AS open FROM content_reports WHERE target_type = $1 AND target_id = $2 AND status = 'open'",
-      [input.target_type, targetId],
+      `SELECT count(*)::int AS open FROM content_reports r JOIN users u ON u.id = r.created_by_id
+       WHERE r.target_type = 'eval_format' AND r.target_id = $1 AND r.status = 'open' AND u.email_verified_at IS NOT NULL`,
+      [targetId],
     );
     if (open < REPORTS_TO_HIDE) return { hidden: false };
-    const hidden = await q(`UPDATE ${table} SET status = 'pending' WHERE id = $1 AND status = 'approved' RETURNING id`, [
+    const hidden = await q("UPDATE eval_formats SET status = 'pending' WHERE id = $1 AND status = 'approved' RETURNING id", [
       targetId,
     ]);
     return { hidden: hidden.length > 0 };
@@ -568,9 +588,8 @@ export function moderate(adminId: string, input: ModerationInput): Promise<boole
         [input.target_type, targetId, input.action === 'resolve' ? 'resolved' : 'dismissed'],
       );
       // Reportes infundados: lo que ocultaron vuelve a publicarse (solo se reporta lo aprobado).
-      const table = input.target_type === 'eval_format' ? 'eval_formats' : input.target_type === 'professor' ? 'professors' : null;
-      if (rows.length && input.action === 'dismiss' && table && UUID.test(targetId)) {
-        await q(`UPDATE ${table} SET status = 'approved' WHERE id = $1 AND status = 'pending'`, [targetId]);
+      if (rows.length && input.action === 'dismiss' && input.target_type === 'eval_format' && UUID.test(targetId)) {
+        await q("UPDATE eval_formats SET status = 'approved' WHERE id = $1 AND status = 'pending'", [targetId]);
       }
       return rows.length > 0;
     }

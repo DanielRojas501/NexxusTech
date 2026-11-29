@@ -36,11 +36,15 @@ async function call(method: string, path: string, options: { token?: string; bod
 }
 
 let counter = 0;
-async function register(role: 'user' | 'admin' = 'user') {
+async function register(role: 'user' | 'admin' = 'user', verified = true) {
+  // Esta suite crea más de 30 cuentas desde la misma IP; el límite de registro no es lo que se prueba aquí.
+  await db.query("DELETE FROM rate_limit_hits WHERE key LIKE 'register|%'");
   const email = `ef${++counter}@example.com`;
   const reply = await call('POST', '/api/auth/register', { body: { email, password: 'Sup3rSecret!', accept_terms: true } });
   assert.equal(reply.status, 201);
   if (role === 'admin') await db.query("UPDATE users SET role = 'admin' WHERE email = $1", [email]);
+  // Solo los reportes de cuentas verificadas cuentan para ocultar; aquí se verifica por SQL.
+  if (verified) await db.query('UPDATE users SET email_verified_at = now() WHERE email = $1', [email]);
   return { token: reply.body.token as string, id: reply.body.user.id as string, email };
 }
 
@@ -224,6 +228,35 @@ describe('Fase 2: reportes', () => {
     assert.ok(await visible(id));
     const open = await db.query("SELECT count(*)::int AS n FROM content_reports WHERE target_id = $1 AND status = 'open'", [id]);
     assert.equal(open[0].n, 0);
+  });
+
+  it('cuentas sin verificar no bastan para ocultar un formato (Sybil)', async () => {
+    const id = await approvedFormat();
+    for (let i = 0; i < 5; i += 1) await report((await register('user', false)).token, id);
+    assert.ok(await visible(id), 'cinco cuentas desechables no lo ocultan');
+    const queue = (await call('GET', '/api/admin/moderation', { token: admin.token })).body;
+    assert.ok(queue.reports.some((r: { target_id: string; count: number }) => r.target_id === id && r.count === 5), 'pero sí llegan a la cola');
+  });
+
+  it('un profe reportado no se oculta solo: queda para revisión', async () => {
+    const id = await approvedFormat();
+    const [{ professor_id: prof }] = await db.query('SELECT professor_id FROM eval_formats WHERE id = $1', [id]);
+    for (let i = 0; i < 3; i += 1) {
+      await call('POST', '/api/reports', { token: (await register()).token, body: { target_type: 'professor', target_id: prof, reason: 'dato_falso' } });
+    }
+    assert.ok(await visible(id), 'sus formatos siguen visibles');
+  });
+
+  it('una persona no puede tener más de 20 reportes abiertos ni reportar objetivos inventados', async () => {
+    const { token } = await register();
+    const ex = (i: number) => call('POST', '/api/reports', { token, body: { target_type: 'exercise', target_id: `fisica-dinamica:m1:e${i}`, reason: 'error_contenido' } });
+    for (let i = 0; i < 20; i += 1) assert.equal((await ex(i)).status, 201);
+    assert.equal((await ex(99)).status, 429);
+    const other = await register();
+    const bad = (target_type: string, target_id: string) =>
+      call('POST', '/api/reports', { token: other.token, body: { target_type, target_id, reason: 'otro' } });
+    assert.equal((await bad('tutor_profile', '00000000-0000-4000-8000-00000000beef')).status, 404);
+    assert.equal((await bad('exercise', 'CUALQUIER COSA <script>')).status, 404);
   });
 
   it('el mismo UUID en mayúsculas cuenta como el mismo objetivo y la misma persona', async () => {

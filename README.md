@@ -98,7 +98,7 @@ NexxusTech/
 ## Pruebas y verificación
 ```bash
 npm run test:launch       # 7 pruebas: solo las 3 materias en catálogo, búsqueda, examen y Laboratorio
-npm run test:server       # 80 pruebas (JWT, mass-assignment, reservas y pagos, cuota de IA, migraciones, rate limit, racha…)
+npm run test:server       # 83 pruebas (JWT, mass-assignment, reservas y pagos, cuota de IA, migraciones, rate limit, racha…)
 npm run typecheck:server  # tipos del backend
 npm run typecheck         # frontend (checkJs por archivo con // @ts-check)
 npm run check             # todo lo anterior + lint + build
