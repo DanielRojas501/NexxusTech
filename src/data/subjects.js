@@ -2,12 +2,11 @@ import { MATH_SUBJECTS } from './subjectsMath';
 import { SCIENCE_SUBJECTS } from './subjectsScience';
 import { OTHER_SUBJECTS } from './subjectsOther';
 import { normalize } from '@/lib/check';
+import { LAUNCH_SUBJECT_IDS } from '@/lib/launch';
 
-/**
- * Materias de lanzamiento (CLAUDE.md). Las otras 15 siguen en src/data/subjects*.js, pero sin
- * catálogo, búsqueda, examen ni ruta: para reactivar una basta con agregar su id aquí.
- */
-export const LAUNCH_SUBJECT_IDS = ['fisica-dinamica', 'quimica-general', 'ecuaciones-diferenciales'];
+// Materias de lanzamiento: la lista vive en src/lib/launch.ts (la comparte el servidor). Las otras 15
+// siguen en src/data/subjects*.js, pero sin catálogo, búsqueda, examen ni ruta.
+export { LAUNCH_SUBJECT_IDS };
 
 const ALL_SUBJECTS = [...MATH_SUBJECTS, ...SCIENCE_SUBJECTS, ...OTHER_SUBJECTS];
 export const SUBJECTS = LAUNCH_SUBJECT_IDS.map((id) => ALL_SUBJECTS.find((s) => s.id === id));

@@ -4,6 +4,7 @@ import {
   MAX_HOURLY_RATE_MXN,
   MIN_HOURLY_RATE_MXN,
 } from './pricing.js';
+import { LAUNCH_SUBJECT_IDS, TERM_PATTERN } from '../src/lib/launch.js';
 
 // ---------------------------------------------------------------------------
 // Auth
@@ -123,15 +124,83 @@ const tutorFields = {
 export const tutorCreateSchema = z.object(tutorFields);
 export const tutorUpdateSchema = z.object(tutorFields).partial();
 
-const insightFields = {
-  subject_id: shortId,
-  kind: z.enum(['tip', 'plantilla']),
-  title: z.string().trim().min(1).max(120),
-  body: z.string().trim().min(1).max(4000),
-  professor: z.string().trim().max(100).default(''),
-};
-export const insightCreateSchema = z.object(insightFields);
-export const insightUpdateSchema = z.object(insightFields).partial();
+// ---------------------------------------------------------------------------
+// Cátedra: formato de evaluación (Fase 2). Todo es cerrado (enums, números, fechas); el único
+// texto es el nombre del profe, y no admite enlaces ni más de 6 palabras. Nada de opiniones.
+// ---------------------------------------------------------------------------
+const uuid = z.string().uuid('Identificador inválido.');
+const launchSubject = z.enum(LAUNCH_SUBJECT_IDS, { errorMap: () => ({ message: 'Materia no disponible.' }) });
+const term = z.string().regex(TERM_PATTERN, 'Semestre inválido (p. ej. 2027-1).');
+const weight = z.number().int().min(0).max(100);
+
+export const professorNameSchema = z
+  .string()
+  .trim()
+  .min(3, 'Escribe el nombre del profe.')
+  .max(80)
+  .transform((value) => value.replace(/\s+/g, ' '))
+  .refine((value) => /^\p{L}[\p{L} .'-]*$/u.test(value), 'Escribe solo el nombre del profe (letras, puntos y guiones).')
+  .refine((value) => value.split(' ').length <= 6, 'Escribe solo el nombre del profe.')
+  // Nada que parezca un enlace o dominio ("www.algo", "algo.com"); los títulos con punto ("M.C.", "Dr.") sí pasan.
+  .refine((value) => !/\p{L}{3,}\.\p{L}/u.test(value), 'Escribe solo el nombre del profe, sin enlaces.');
+
+export const evalFormatCreateSchema = z
+  .object({
+    subject_id: launchSubject,
+    professor_id: uuid.optional(),
+    professor_name: professorNameSchema.optional(),
+    term,
+    weight_exam: weight,
+    weight_homework: weight,
+    weight_project: weight,
+    weight_other: weight,
+    num_parciales: z.number().int().min(1).max(6),
+    exam_type: z.enum(['abierto', 'opcion_multiple', 'mixto', 'oral', 'practico']),
+    allows_formula_sheet: z.enum(['no', 'propio', 'del_profe']),
+    allows_calculator: z.enum(['no', 'basica', 'cientifica', 'graficadora']),
+    has_extraordinario: z.boolean().nullable().default(null),
+    // Posición = número de parcial (null si no se conoce esa fecha).
+    parcial_dates: z.array(isoDate.nullable()).max(6).default([]),
+  })
+  .strict()
+  .superRefine((data, ctx) => {
+    if (Boolean(data.professor_id) === Boolean(data.professor_name)) {
+      ctx.addIssue({ code: 'custom', message: 'Elige un profe de la lista o escribe su nombre (solo uno de los dos).' });
+    }
+    if (data.weight_exam + data.weight_homework + data.weight_project + data.weight_other !== 100) {
+      ctx.addIssue({ code: 'custom', message: 'Las ponderaciones deben sumar 100 %.' });
+    }
+    if (data.parcial_dates.length > data.num_parciales) {
+      ctx.addIssue({ code: 'custom', message: 'Hay más fechas que parciales.' });
+    }
+    const known = data.parcial_dates.filter((d): d is string => d !== null);
+    if (known.some((d, i) => i > 0 && d < known[i - 1])) {
+      ctx.addIssue({ code: 'custom', message: 'Las fechas de los parciales deben ir en orden.' });
+    }
+  });
+
+export const reportSchema = z
+  .object({
+    target_type: z.enum(['eval_format', 'professor', 'exercise', 'tutor_profile']),
+    target_id: z.string().trim().min(1).max(64),
+    reason: z.enum(['dato_falso', 'desactualizado', 'opinion_personal', 'datos_personales', 'error_contenido', 'otro']),
+  })
+  .strict();
+
+export const moderationSchema = z.discriminatedUnion('target', [
+  z.object({ target: z.literal('eval_format'), id: uuid, action: z.enum(['approve', 'reject', 'withdraw']) }).strict(),
+  z.object({ target: z.literal('professor'), id: uuid, action: z.enum(['approve', 'reject']) }).strict(),
+  z.object({
+    target: z.literal('reports'),
+    target_type: z.enum(['eval_format', 'professor', 'exercise', 'tutor_profile']),
+    target_id: z.string().trim().min(1).max(64),
+    action: z.enum(['resolve', 'dismiss']),
+  }).strict(),
+]);
+
+export const courseSchema = z
+  .object({ subject_id: launchSubject, professor_id: uuid.nullable(), term })
+  .strict();
 
 export const evalConfigCreateSchema = z.object({
   subject_id: shortId,
@@ -183,7 +252,6 @@ export type EntityName =
   | 'Booking'
   | 'DiagnosticResult'
   | 'ExamResult'
-  | 'ProfInsight'
   | 'SubjectEvalConfig'
   | 'TutorProfile'
   | 'UserProgress';
@@ -192,7 +260,6 @@ export const entityRules: Record<EntityName, { create: z.ZodTypeAny; update: z.Z
   Booking: { create: bookingCreateSchema, update: bookingUpdateSchema },
   DiagnosticResult: { create: diagnosticCreateSchema, update: diagnosticUpdateSchema },
   ExamResult: { create: examCreateSchema, update: examUpdateSchema },
-  ProfInsight: { create: insightCreateSchema, update: insightUpdateSchema },
   SubjectEvalConfig: { create: evalConfigCreateSchema, update: evalConfigUpdateSchema },
   TutorProfile: { create: tutorCreateSchema, update: tutorUpdateSchema },
   UserProgress: { create: progressCreateSchema, update: progressUpdateSchema },

@@ -28,6 +28,7 @@ const Exam = lazy(() => import('@/pages/Exam'));
 const Catedra = lazy(() => import('@/pages/Catedra'));
 const Tutor = lazy(() => import('@/pages/Tutor'));
 const Asesores = lazy(() => import('@/pages/Asesores'));
+const Moderacion = lazy(() => import('@/pages/admin/Moderacion'));
 
 /** Sin sesión: "/" es la landing pública; cualquier otra página de la app pide iniciar sesión. */
 const Unauthenticated = () => (useLocation().pathname === '/' ? <Landing /> : <Navigate to="/login" replace />);
@@ -79,6 +80,7 @@ const AuthenticatedApp = () => {
           <Route path="/catedra" element={<Catedra />} />
           <Route path="/tutor" element={<Tutor />} />
           <Route path="/asesores" element={<Asesores />} />
+          <Route path="/admin/moderacion" element={<Moderacion />} />
         </Route>
       </Route>
       <Route path="*" element={<PageNotFound />} />

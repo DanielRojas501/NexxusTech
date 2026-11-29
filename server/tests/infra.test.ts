@@ -57,6 +57,8 @@ describe('M-6: migraciones numeradas', () => {
           VALUES ('00000000-0000-4000-8000-0000000000aa', '00000000-0000-4000-8000-000000000002', 'Ing. Viejo', 200);
         INSERT INTO bookings (created_by_id, tutor_id, tutor_name, date, hours, total_amount, platform_commission, status, stripe_session_id)
           VALUES ('00000000-0000-4000-8000-000000000001', '00000000-0000-4000-8000-0000000000aa', 'Ing. Viejo', '2026-12-01', 1, 200, 30, 'confirmed', 'cs_old');
+        INSERT INTO prof_insights (created_by_id, subject_id, kind, title, body)
+          VALUES ('00000000-0000-4000-8000-000000000001', 'calculo', 'tip', 'Tip viejo', 'Texto libre');
       \`);
       await legacy.close();
       console.log('{}');
@@ -71,17 +73,19 @@ describe('M-6: migraciones numeradas', () => {
       const users = (await db.query('SELECT count(*)::int AS n FROM users'))[0].n;
       const booking = (await db.query("SELECT status, stripe_session_id FROM bookings"))[0];
       const columns = (await db.query("SELECT column_name FROM information_schema.columns WHERE table_name = 'users' AND column_name IN ('email_verified_at', 'ai_calls_today')")).length;
+      const insights = (await db.query('SELECT count(*)::int AS n FROM prof_insights'))[0].n;
       let restrict = 'no';
       try { await db.query("DELETE FROM tutor_profiles WHERE id = '00000000-0000-4000-8000-0000000000aa'"); } catch { restrict = 'si'; }
       await db.query("UPDATE bookings SET status = 'awaiting_payment'");
       await db.close(); // PGlite deja la carpeta en estado sucio si el proceso sale sin cerrar
-      console.log(JSON.stringify({ versions, users, booking, columns, restrict }));
+      console.log(JSON.stringify({ versions, users, booking, columns, restrict, insights }));
     `);
-    assert.deepEqual(result.versions, ['001', '002', '003', '004']);
+    assert.deepEqual(result.versions, ['001', '002', '003', '004', '005']);
     assert.equal(result.users, 2, 'los usuarios siguen ahí');
     assert.deepEqual(result.booking, { status: 'confirmed', stripe_session_id: 'cs_old' });
     assert.equal(result.columns, 2, 'las columnas nuevas de users existen');
     assert.equal(result.restrict, 'si', 'la FK nueva impide borrar un asesor con reservas');
+    assert.equal(result.insights, 1, 'los tips viejos de Cátedra se conservan hasta exportarlos (Fase 2)');
   });
 
   it('volver a arrancar no aplica nada otra vez', () => {
@@ -92,7 +96,7 @@ describe('M-6: migraciones numeradas', () => {
       await db.close();
       console.log(JSON.stringify({ again, rows }));
     `);
-    assert.deepEqual(result, { again: [], rows: 4 });
+    assert.deepEqual(result, { again: [], rows: 5 });
   });
 
   it('dos arranques simultáneos sobre la misma base aplican cada migración una sola vez', async () => {
@@ -101,7 +105,7 @@ describe('M-6: migraciones numeradas', () => {
     const [a, b] = await Promise.all([migrate(), migrate()]);
     assert.deepEqual([...a, ...b], ['003_rate_limits.sql'], 'solo uno de los dos la aplica');
     const rows = await db.query('SELECT version FROM schema_migrations ORDER BY version');
-    assert.deepEqual(rows.map((r) => r.version), ['001', '002', '003', '004']);
+    assert.deepEqual(rows.map((r) => r.version), ['001', '002', '003', '004', '005']);
   });
 });
 

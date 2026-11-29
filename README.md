@@ -12,7 +12,8 @@
 | Materias | `/materia/:id` | Temario, teoría, ejemplos resueltos y ejercicios con revisión paso a paso. |
 | Laboratorio | `/laboratorio` | Simuladores de las materias de lanzamiento (rotación, oscilador) y problemas en vivo, gratis y sin límite. |
 | Examen | `/examen` | Simulacro de parcial de una materia, cronometrado, con calculadora y formulario. |
-| Cátedra | `/catedra` | Tips y plantillas que comparten los estudiantes sobre cada materia y profesor. |
+| Cátedra | `/catedra` | Formato de evaluación por profe y materia: ponderaciones, tipo de examen, formulario, calculadora y fechas de parciales. Solo campos cerrados, moderados antes de publicarse y con botón de reporte. |
+| Moderación | `/admin/moderacion` | Solo `role = 'admin'` (se asigna por SQL): aprobar o rechazar formatos y profes, y atender reportes. |
 | Profe Bot | `/tutor` | Tutor IA con el contexto del ejercicio o simulador (en modo simulado si no hay `AI_API_KEY`). |
 | Asesores | `/asesores` | Directorio de asesores estudiantes; se agenda y paga una sesión con Stripe. |
 | Aviso de privacidad / Términos | `/privacidad`, `/terminos` | Públicas. **Borrador** pendiente de revisión legal (`src/lib/legal.ts`). |
@@ -97,7 +98,7 @@ NexxusTech/
 ## Pruebas y verificación
 ```bash
 npm run test:launch       # 7 pruebas: solo las 3 materias en catálogo, búsqueda, examen y Laboratorio
-npm run test:server       # 64 pruebas (JWT, mass-assignment, reservas y pagos, cuota de IA, migraciones, rate limit, racha…)
+npm run test:server       # 80 pruebas (JWT, mass-assignment, reservas y pagos, cuota de IA, migraciones, rate limit, racha…)
 npm run typecheck:server  # tipos del backend
 npm run typecheck         # frontend (checkJs por archivo con // @ts-check)
 npm run check             # todo lo anterior + lint + build

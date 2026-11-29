@@ -263,9 +263,24 @@ ALTER TABLE users DROP COLUMN daily_3d_credits, DROP COLUMN daily_reset_date;
 
 ---
 
-## Fase 2 · Cátedra → "Formato de evaluación"
+## Fase 2 · Cátedra → "Formato de evaluación" ✅ HECHA (2026-11-29)
 
 **Objetivo:** sustituir los "tips de profes" de texto libre por campos factuales por profe, materia y semestre, con reporte y moderación previa.
+
+**Decisiones tomadas (valores por defecto):** nombre completo del profe; modera quien tenga `role = 'admin'`; los campos de la tabla; el alumno captura las fechas de sus parciales. `npm run check` en verde (80 pruebas del servidor + 7 de `test:launch`).
+
+**Lo que cambió respecto a lo planeado:**
+- **`prof_insights` no se borró (decisión 2).** Exportarla requiere acceso a la base de producción. La API ya no la lee ni la escribe (`/api/entities/ProfInsight` responde 404) y la migración `005` la deja intacta. Cuando la exportes, una migración nueva hace el `DROP TABLE prof_insights`.
+- **Rutas propias en lugar del CRUD genérico:** `GET /api/catedra/professors`, `GET/POST /api/catedra/formats`, `POST /api/reports`, `GET/POST /api/me/courses` y `GET/POST /api/admin/moderation`. Las proyecciones públicas son explícitas y nunca incluyen `created_by_*` ni `reviewed_by_*`. Leer Cátedra vuelve a ser **público** (solo lo aprobado y sin autor), así que los invitados también la ven.
+- **Nombre del profe:** solo letras, puntos, apóstrofos y guiones, máximo 6 palabras y nada que parezca dominio. El índice único ignora mayúsculas y espacios repetidos. Aprobar un formato aprueba también a un profe nuevo.
+- **Reportes:** se aceptan para `eval_format`, `professor`, `exercise` y `tutor_profile`. Solo los dos primeros se ocultan solos con 3 reportes de personas distintas. Cuando un admin decide sobre un formato o un profe, se cierran sus reportes abiertos.
+- **Anti-spam:** máximo 10 capturas en revisión por persona.
+- **Fechas de parciales:** cada posición es el número de parcial (`null` si no se conoce) y deben ir en orden; no se reordenan, así que una fecha capturada en el parcial 3 sigue siendo del parcial 3.
+- **Code review:** se corrigió que un profe con acento inicial ya registrado daba 500 (la comparación de nombres ahora es en SQL de los dos lados) y que dos altas simultáneas del mismo profe chocaban. También: reportes con el UUID en mayúsculas contaban aparte (ahora se normalizan), aprobar un formato de un profe rechazado respondía "ok" sin publicarlo (ahora 409, y rechazar al profe rechaza sus capturas), "Descartar reportes" no volvía a publicar lo ocultado (ahora sí; solo se puede reportar lo aprobado), las ponderaciones exigían múltiplos de 5, un `professor_id` mal formado daba 500 y "Mi parcial" fallaba en silencio.
+- **Simulacro con el formato del profe:** el formato no tiene un campo de duración, así que el simulacro solo aplica si el profe deja calculadora y formulario (los oculta si no) y muestra sus condiciones. El tipo de reactivo sigue siendo numérico abierto.
+- **Semestre:** `currentTerm()` en `src/lib/launch.ts` (compartido con el servidor): enero a junio es `AAAA-1`, julio a diciembre es `AAAA-2`. `LAUNCH_SUBJECT_IDS` también se mudó ahí para que el servidor valide la materia.
+
+**Pruebas a mano antes de desplegar:** ver "Fase 2: verificación manual" al final.
 
 **Decisiones tuyas antes de empezar:**
 1. **Nombre del profe:** ¿completo o con iniciales? Afecta el riesgo de daño moral y de datos personales. **(def.)** Nombre completo, sin calificar a la persona; que lo confirme el abogado de la Fase 1.
@@ -338,7 +353,7 @@ CREATE TABLE user_courses (                                              -- "mi 
   PRIMARY KEY (user_id, subject_id, term)
 );
 
-DROP TABLE prof_insights;                                                -- tras exportarla (decisión 2)
+-- DROP TABLE prof_insights;  → en una migración posterior, después de exportarla (decisión 2)
 ```
 
 `target_type = 'exercise'` deja listo el botón "reportar error" en ejercicios que pide la auditoría de producto.
@@ -783,3 +798,16 @@ Lo que las pruebas automáticas no cubren porque necesita Stripe en modo test, c
 8. **Marca:** recorre la app buscando "Oficial", "ITS/UCA", "Tec Saltillo" o el correo `@saltillo.tecnm.mx`. El pie "no es un sitio oficial" aparece en todas las páginas.
 9. **Asesores:** un asesor sin sesiones muestra "Nuevo" en lugar de 5.0 estrellas.
 10. **IMPI:** la búsqueda del nombre "ApoyandoTec" sigue pendiente (decisión 1).
+
+---
+
+## Fase 2: verificación manual
+
+1. **Exporta `prof_insights`** de producción antes o después de desplegar: `\copy prof_insights TO 'tips-catedra.csv' CSV HEADER`. Guárdala en privado; trae texto libre sobre profes. Avísame para hacer la migración que borra la tabla.
+2. **Admin:** márcate como moderador con `UPDATE users SET role = 'admin' WHERE email = '<tu correo>';`. Debe aparecer "Moderar" en la barra.
+3. **Captura:** en `/catedra`, con una cuenta normal, comparte un formato con un profe nuevo. No debe aparecer en la lista hasta aprobarlo en `/admin/moderacion`.
+4. **Fechas en Postgres real:** después de aprobar, las fechas de los parciales deben verse como "P1: 10 feb" (no corridas un día). En PGlite ya se probó; en Railway es la primera vez que pasa por `pg`.
+5. **Reportes:** desde tres cuentas distintas reporta el mismo formato; debe desaparecer de la lista y aparecer en la cola con 3 reportes.
+6. **Mi parcial:** en el inicio elige un profe con formato aprobado y fechas futuras; debe decir "Faltan N días para tu parcial X".
+7. **Simulacro:** con un profe que no deja calculadora, el botón de calculadora no aparece en el examen.
+8. **Siembra inicial:** antes de anunciarlo, captura y aprueba los profes y formatos de las 3 materias (riesgo de "arranque en frío").

@@ -380,61 +380,38 @@ describe('6. CORS y errores', () => {
     const reply = await call('POST', '/api/auth/login', { raw: '{"email": ' });
     assert.equal(reply.status, 400);
     assert.deepEqual(Object.keys(reply.body), ['error']);
-    const { token } = await register();
-    const filter = await call('GET', `/api/entities/ProfInsight?query=${encodeURIComponent('{oops')}`, { token });
+    const filter = await call('GET', `/api/entities/TutorProfile?query=${encodeURIComponent('{oops')}`);
     assert.equal(filter.status, 400);
   });
 
-  it('no permite filtrar por correo del autor ni expone created_by', async () => {
-    const author = await register('author');
-    await call('POST', '/api/entities/ProfInsight', {
-      token: author.token, body: { subject_id: 'calculo', kind: 'tip', title: 'Tip', body: 'Contenido' },
-    });
-    const probe = await call('GET', `/api/entities/ProfInsight?query=${encodeURIComponent(JSON.stringify({ created_by: author.email }))}`, { token: author.token });
-    assert.equal(probe.status, 400);
-    const list = await call('GET', '/api/entities/ProfInsight', { token: author.token });
-    assert.ok(list.body.length >= 1);
-    for (const item of list.body) {
-      assert.ok(!('created_by' in item), 'el correo del autor no debe salir');
-      assert.ok(!JSON.stringify(item).includes('@example.com'));
-    }
-    assert.equal(list.headers.get('x-powered-by'), null);
-  });
-
-  it('Cátedra y Asesores no revelan quién es el autor ni permiten buscar por él', async () => {
+  it('Asesores no revela al autor ni permite buscarlo u ordenar por él', async () => {
     const author = await register('anon');
     const me = await call('GET', '/api/auth/me', { token: author.token });
     assert.equal(me.body.full_name, '', 'la parte local del correo (matrícula) no se usa como nombre');
-    const insight = await call('POST', '/api/entities/ProfInsight', {
-      token: author.token, body: { subject_id: 'calculo', kind: 'tip', title: 'Anon', body: 'Contenido' },
-    });
-    assert.equal(insight.status, 201);
     const tutor = await call('POST', '/api/entities/TutorProfile', {
       token: author.token, body: { full_name: 'Ing. Anónimo', subjects_offered: ['calculo'], hourly_rate: 200 },
     });
     assert.equal(tutor.status, 201);
+    assert.ok(!('created_by_id' in tutor.body));
 
-    // A-1: Cátedra ya no se lee sin sesión (ni el listado ni un registro suelto).
-    assert.equal((await call('GET', '/api/entities/ProfInsight?limit=500')).status, 401);
-    assert.equal((await call('GET', `/api/entities/ProfInsight/${insight.body.id}`)).status, 401);
-    const viewer = await register('viewer');
-
-    for (const entity of ['ProfInsight', 'TutorProfile']) {
-      const reader = entity === 'ProfInsight' ? viewer.token : undefined; // Asesores sigue siendo público
-      const listed = await call('GET', `/api/entities/${entity}?limit=500`, { token: reader });
-      const logged = await call('GET', `/api/entities/${entity}?limit=500`, { token: author.token });
-      const single = await call('GET', `/api/entities/${entity}/${entity === 'ProfInsight' ? insight.body.id : tutor.body.id}`, { token: reader });
-      assert.equal(listed.status, 200);
-      for (const item of [...listed.body, ...logged.body, single.body]) {
-        assert.ok(!('created_by_id' in item) && !('created_by_name' in item), `${entity} expone al autor`);
-        assert.ok(!JSON.stringify(item).includes(author.id));
-      }
-      const byAuthor = await call('GET', `/api/entities/${entity}?query=${encodeURIComponent(JSON.stringify({ created_by_id: author.id }))}`, { token: viewer.token });
-      assert.equal(byAuthor.status, 400, `${entity} permite filtrar por autor`);
-      const sorted = await call('GET', `/api/entities/${entity}?sort=-created_by_name`, { token: viewer.token });
-      assert.equal(sorted.status, 400, `${entity} permite ordenar por autor`);
+    const anonymous = await call('GET', '/api/entities/TutorProfile?limit=500');
+    const logged = await call('GET', '/api/entities/TutorProfile?limit=500', { token: author.token });
+    const single = await call('GET', `/api/entities/TutorProfile/${tutor.body.id}`);
+    assert.equal(anonymous.status, 200, 'el directorio de asesores es público');
+    assert.equal(anonymous.headers.get('x-powered-by'), null);
+    for (const item of [...anonymous.body, ...logged.body, single.body]) {
+      assert.ok(!('created_by' in item) && !('created_by_id' in item) && !('created_by_name' in item), 'expone al autor');
+      assert.ok(!JSON.stringify(item).includes(author.id) && !JSON.stringify(item).includes(author.email));
     }
-    assert.ok(!('created_by_id' in insight.body) && !('created_by_id' in tutor.body));
+    for (const query of [{ created_by: author.email }, { created_by_id: author.id }]) {
+      const probe = await call('GET', `/api/entities/TutorProfile?query=${encodeURIComponent(JSON.stringify(query))}`);
+      assert.equal(probe.status, 400, `permite filtrar por ${Object.keys(query)[0]}`);
+    }
+    assert.equal((await call('GET', '/api/entities/TutorProfile?sort=-created_by_name')).status, 400, 'permite ordenar por autor');
+
+    // Los tips de texto libre de la Cátedra anterior ya no existen en la API (Fase 2).
+    assert.equal((await call('GET', '/api/entities/ProfInsight')).status, 404);
+    assert.equal((await call('POST', '/api/entities/ProfInsight', { token: author.token, body: { title: 'x' } })).status, 404);
 
     // Las entidades privadas siguen funcionando por dueño.
     await call('POST', '/api/entities/SubjectEvalConfig', { token: author.token, body: { subject_id: 'calculo', mode: 'examen' } });

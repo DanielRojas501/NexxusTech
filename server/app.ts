@@ -3,7 +3,7 @@ import { fileURLToPath } from 'node:url';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import helmet from 'helmet';
 import type Stripe from 'stripe';
-import type { z } from 'zod';
+import { z } from 'zod';
 import {
   createAccessToken,
   createPasswordResetToken,
@@ -21,6 +21,7 @@ import {
 } from './pricing.js';
 import { createRateLimiters } from './rateLimits.js';
 import { TERMS_VERSION } from '../src/lib/legal.js';
+import { LAUNCH_SUBJECT_IDS, TERM_PATTERN, currentTerm } from '../src/lib/launch.js';
 import { getStripe, handleStripeEvent, fulfillCheckoutSession } from './stripeService.js';
 import {
   appendConversation,
@@ -31,6 +32,8 @@ import {
   consumePasswordResetToken,
   createBooking,
   createDiagnosticResult,
+  createEvalFormat,
+  createReport,
   createGuestFeedback,
   createRecord,
   createTutorProfile,
@@ -41,11 +44,17 @@ import {
   getPayableBooking,
   httpError,
   listEntities,
+  listEvalFormats,
+  listMyCourses,
+  listProfessors,
+  moderate,
+  moderationQueue,
   openConversation,
   pingDatabase,
   publicUser,
   refundAiCall,
   removeRecord,
+  saveMyCourse,
   saveEmailVerificationToken,
   savePasswordResetToken,
   toClientRecord,
@@ -59,14 +68,18 @@ import {
 import {
   awardXpSchema,
   checkoutSchema,
+  courseSchema,
+  evalFormatCreateSchema,
   entityRules,
   feedbackSchema,
   firstIssueMessage,
   forgotPasswordSchema,
   isEntityName,
   loginSchema,
+  moderationSchema,
   profileUpdateSchema,
   registerSchema,
+  reportSchema,
   resetPasswordSchema,
   verifyEmailSchema,
   verifySessionSchema,
@@ -128,6 +141,14 @@ async function optionalAuth(req: Request, _res: Response, next: NextFunction) {
 async function requireAuth(req: Request, res: Response, next: NextFunction) {
   const user = await authenticate(req);
   if (!user) return res.status(401).json({ error: 'Inicia sesión para continuar.' });
+  req.userId = user.id;
+  return next();
+}
+
+async function requireAdmin(req: Request, res: Response, next: NextFunction) {
+  const user = await authenticate(req);
+  if (!user) return res.status(401).json({ error: 'Inicia sesión para continuar.' });
+  if (user.role !== 'admin') return res.status(403).json({ error: 'No tienes permiso para esto.' });
   req.userId = user.id;
   return next();
 }
@@ -450,16 +471,60 @@ export function createApp() {
   }));
 
   // ===========================================================================
+  // Cátedra: formato de evaluación (Fase 2). Lectura pública, solo lo aprobado y sin autor.
+  // ===========================================================================
+  app.get('/api/catedra/professors', asyncRoute(async (_req, res) => res.json(await listProfessors())));
+
+  app.get('/api/catedra/formats', asyncRoute(async (req, res) => {
+    const subjectId = typeof req.query.subject_id === 'string' ? req.query.subject_id : '';
+    const professorId = typeof req.query.professor_id === 'string' ? req.query.professor_id : undefined;
+    if (!(LAUNCH_SUBJECT_IDS as readonly string[]).includes(subjectId)) {
+      return res.status(400).json({ error: 'Materia no disponible.' });
+    }
+    if (professorId !== undefined && !z.string().uuid().safeParse(professorId).success) {
+      return res.status(400).json({ error: 'Identificador inválido.' });
+    }
+    return res.json(await listEvalFormats(subjectId, professorId));
+  }));
+
+  app.post('/api/catedra/formats', requireAuth, limits.writes, asyncRoute(async (req, res) => {
+    const input = parseBody(evalFormatCreateSchema, requestData(req));
+    return res.status(201).json(await createEvalFormat(req.userId!, input));
+  }));
+
+  app.post('/api/reports', requireAuth, limits.writes, asyncRoute(async (req, res) => {
+    const input = parseBody(reportSchema, requestData(req));
+    await createReport(req.userId!, input);
+    return res.status(201).json({ ok: true }); // no se dice si el objetivo se ocultó
+  }));
+
+  // "Mi parcial": la materia y el profe que lleva cada quien este semestre.
+  app.get('/api/me/courses', requireAuth, asyncRoute(async (req, res) => {
+    const term = typeof req.query.term === 'string' && TERM_PATTERN.test(req.query.term) ? req.query.term : currentTerm();
+    return res.json(await listMyCourses(req.userId!, term));
+  }));
+
+  app.post('/api/me/courses', requireAuth, limits.writes, asyncRoute(async (req, res) => {
+    const input = parseBody(courseSchema, requestData(req));
+    await saveMyCourse(req.userId!, input);
+    return res.json(await listMyCourses(req.userId!, input.term));
+  }));
+
+  // Moderación: solo role = 'admin' (se asigna por SQL; no hay forma de autoascenderse).
+  app.get('/api/admin/moderation', requireAdmin, asyncRoute(async (_req, res) => res.json(await moderationQueue())));
+
+  app.post('/api/admin/moderation', requireAdmin, limits.writes, asyncRoute(async (req, res) => {
+    const input = parseBody(moderationSchema, requestData(req));
+    return (await moderate(req.userId!, input)) ? res.json({ ok: true }) : res.status(404).json({ error: 'No existe.' });
+  }));
+
+  // ===========================================================================
   // Entidades (CRUD genérico con lista blanca por entidad)
   // ===========================================================================
   app.use('/api/entities/:entity', optionalAuth);
 
-  // Cátedra (A-1): leerla exige sesión; los asesores siguen siendo un directorio público.
-  const requireSessionToRead = (entity: EntityName, req: Request) => entity === 'ProfInsight' && !req.userId;
-
   app.get('/api/entities/:entity', async (req, res) => {
     const entity = entityParam(req);
-    if (requireSessionToRead(entity, req)) return res.status(401).json({ error: 'Inicia sesión para continuar.' });
     let query: unknown = {};
     if (typeof req.query.query === 'string') {
       try {
@@ -480,7 +545,6 @@ export function createApp() {
 
   app.get('/api/entities/:entity/:id', async (req, res) => {
     const entity = entityParam(req);
-    if (requireSessionToRead(entity, req)) return res.status(401).json({ error: 'Inicia sesión para continuar.' });
     const record = await getEntity(entity, String(req.params.id), req.userId ?? null);
     return record ? res.json(toClientRecord(record, entity)) : res.status(404).json({ error: 'Record not found.' });
   });

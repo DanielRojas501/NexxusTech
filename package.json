@@ -16,7 +16,7 @@
     "typecheck": "tsc -p ./jsconfig.json",
     "start": "cross-env NODE_ENV=production tsx server/index.ts",
     "preview": "vite preview",
-    "test:server": "cross-env NODE_ENV=test tsx --test server/tests/security.test.ts server/tests/bookingPayments.test.ts server/tests/streak.test.ts server/tests/truss.test.ts server/tests/bookingCheckout.test.ts server/tests/profeBot.test.ts server/tests/infra.test.ts",
+    "test:server": "cross-env NODE_ENV=test tsx --test server/tests/security.test.ts server/tests/bookingPayments.test.ts server/tests/streak.test.ts server/tests/truss.test.ts server/tests/bookingCheckout.test.ts server/tests/profeBot.test.ts server/tests/infra.test.ts server/tests/evalFormat.test.ts",
     "test:launch": "tsx --tsconfig ./jsconfig.json --test server/tests/launch.test.ts",
     "check": "npm run typecheck:server && npm run typecheck && npm run lint && npm run test:server && npm run test:launch && npm run build"
   },

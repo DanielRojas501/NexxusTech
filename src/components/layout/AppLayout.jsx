@@ -1,5 +1,5 @@
 import { Link, NavLink, Outlet } from 'react-router-dom';
-import { LayoutGrid, FlaskConical, Timer, LogOut, Sparkles, Zap, GraduationCap, Palette, Users } from 'lucide-react';
+import { LayoutGrid, FlaskConical, Timer, LogOut, Sparkles, Zap, GraduationCap, Palette, Users, ShieldAlert } from 'lucide-react';
 import { useState } from 'react';
 import GlobalSearch from '@/components/search/GlobalSearch';
 import { useAuth } from '@/lib/AuthContext';
@@ -44,7 +44,7 @@ export default function AppLayout() {
           </div>
           <div className="flex items-center gap-2 min-w-0">
             <nav className="flex items-center gap-1">
-              {LINKS.map((l) => (
+              {[...LINKS, ...(user?.role === 'admin' ? [{ to: '/admin/moderacion', label: 'Moderar', icon: ShieldAlert }] : [])].map((l) => (
                 <NavLink
                   key={l.to}
                   to={l.to}

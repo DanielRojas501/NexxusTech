@@ -79,14 +79,13 @@ const TABLES: Record<string, string> = {
   Booking: 'bookings',
   DiagnosticResult: 'diagnostic_results',
   ExamResult: 'exam_results',
-  ProfInsight: 'prof_insights',
   SubjectEvalConfig: 'subject_eval_configs',
   TutorProfile: 'tutor_profiles',
   UserProgress: 'user_progress',
   GuestFeedback: 'guest_feedback',
 };
 const clientEntities = new Set(Object.keys(TABLES).filter((e) => e !== 'GuestFeedback'));
-const publicReadEntities = new Set(['TutorProfile', 'ProfInsight']);
+const publicReadEntities = new Set(['TutorProfile']);
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 function tableOf(entity: string, allowed: Set<string> = clientEntities): string {
@@ -401,6 +400,246 @@ export async function purgeRateLimits(): Promise<void> {
 }
 export async function pingDatabase(): Promise<void> {
   await db.query('SELECT 1');
+}
+
+// ---------------------------------------------------------------------------
+// Cátedra: formato de evaluación (Fase 2)
+//   Todo lo capturado entra `pending` y solo se publica lo que un admin aprueba. Las respuestas
+//   públicas son proyecciones explícitas: nunca llevan created_by_* ni reviewed_by_*.
+// ---------------------------------------------------------------------------
+const FORMAT_COLUMNS = `f.id, f.professor_id, p.full_name AS professor_name, f.subject_id, f.term,
+  f.weight_exam, f.weight_homework, f.weight_project, f.weight_other, f.num_parciales, f.exam_type,
+  f.allows_formula_sheet, f.allows_calculator, f.has_extraordinario,
+  f.parcial_dates::text[] AS parcial_dates, f.created_date`; // text[]: con pg, date[] llegaría como objetos Date en UTC
+/** Un formato visible: aprobado y de un profe aprobado. */
+const PUBLIC_FORMAT = "f.status = 'approved' AND p.status = 'approved'";
+/** Reportes abiertos con los que un formato o un profe vuelve a revisión hasta que un admin decida. */
+export const REPORTS_TO_HIDE = 3;
+/** Tope de capturas sin revisar por persona: evita que alguien llene la cola de moderación. */
+const MAX_PENDING_PER_USER = 10;
+
+export type EvalFormatInput = {
+  subject_id: string;
+  professor_id?: string;
+  professor_name?: string;
+  term: string;
+  weight_exam: number;
+  weight_homework: number;
+  weight_project: number;
+  weight_other: number;
+  num_parciales: number;
+  exam_type: string;
+  allows_formula_sheet: string;
+  allows_calculator: string;
+  has_extraordinario: boolean | null;
+  /** Posición = número de parcial; null si esa fecha no se conoce. */
+  parcial_dates: Array<string | null>;
+};
+
+export const listProfessors = () =>
+  db.query("SELECT id, full_name FROM professors WHERE status = 'approved' ORDER BY full_name");
+
+export function listEvalFormats(subjectId: string, professorId?: string): Promise<Row[]> {
+  const params: unknown[] = [subjectId];
+  if (professorId) params.push(professorId);
+  return db.query(
+    `SELECT ${FORMAT_COLUMNS} FROM eval_formats f JOIN professors p ON p.id = f.professor_id
+     WHERE ${PUBLIC_FORMAT} AND f.subject_id = $1 ${professorId ? 'AND f.professor_id = $2' : ''}
+     ORDER BY f.term DESC, f.created_date DESC LIMIT 100`,
+    params,
+  );
+}
+
+/** Guarda una captura en revisión. Un profe que no existe se da de alta también en revisión. */
+export function createEvalFormat(userId: string, input: EvalFormatInput): Promise<{ id: string; status: 'pending' }> {
+  return db.tx(async (q) => {
+    if (!(await lockUser(q, userId))) throw httpError(401, 'Sesión no válida.');
+    const [{ pending }] = await q(
+      "SELECT count(*)::int AS pending FROM eval_formats WHERE created_by_id = $1 AND status = 'pending'",
+      [userId],
+    );
+    if (pending >= MAX_PENDING_PER_USER) throw httpError(429, 'Ya tienes varias capturas en revisión. Espera a que las aprueben.');
+
+    let professorId = input.professor_id;
+    if (professorId) {
+      const [prof] = await q("SELECT id FROM professors WHERE id = $1 AND status = 'approved'", [professorId]);
+      if (!prof) throw httpError(404, 'Ese profe no está en la lista.');
+    } else {
+      const name = input.professor_name!.trim().replace(/\s+/g, ' ');
+      // La comparación usa el mismo lower() que el índice único, en SQL de los dos lados: así un
+      // "Ángel" ya registrado se reutiliza aunque el locale de la base no baje las mayúsculas acentuadas.
+      // ON CONFLICT DO NOTHING cubre a dos personas dando de alta al mismo profe a la vez.
+      await q('INSERT INTO professors (full_name, created_by_id) VALUES ($1, $2) ON CONFLICT DO NOTHING', [name, userId]);
+      const [existing] = await q(
+        "SELECT id, status FROM professors WHERE lower(regexp_replace(full_name, '\\s+', ' ', 'g')) = lower(regexp_replace($1, '\\s+', ' ', 'g'))",
+        [name],
+      );
+      if (existing.status === 'rejected') throw httpError(409, 'Ese nombre no se puede agregar. Si es un error, repórtalo.');
+      professorId = existing.id;
+    }
+
+    const [created] = await q(
+      `INSERT INTO eval_formats (professor_id, subject_id, term, weight_exam, weight_homework, weight_project,
+         weight_other, num_parciales, exam_type, allows_formula_sheet, allows_calculator, has_extraordinario,
+         parcial_dates, created_by_id)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13::date[], $14) RETURNING id`,
+      [
+        professorId, input.subject_id, input.term, input.weight_exam, input.weight_homework, input.weight_project,
+        input.weight_other, input.num_parciales, input.exam_type, input.allows_formula_sheet, input.allows_calculator,
+        input.has_extraordinario, input.parcial_dates, userId,
+      ],
+    );
+    return { id: created.id, status: 'pending' as const };
+  });
+}
+
+/**
+ * Un reporte por persona y objetivo. Al juntar REPORTS_TO_HIDE reportes abiertos, un formato o un
+ * profe aprobado vuelve a `pending` (deja de verse) hasta que un admin decida.
+ */
+export function createReport(
+  userId: string,
+  input: { target_type: string; target_id: string; reason: string },
+): Promise<{ hidden: boolean }> {
+  // Minúsculas: un UUID en mayúsculas no debe contar como otro objetivo (ni saltarse "uno por persona").
+  const targetId = input.target_id.toLowerCase();
+  return db.tx(async (q) => {
+    const table = input.target_type === 'eval_format' ? 'eval_formats' : input.target_type === 'professor' ? 'professors' : null;
+    if (table) {
+      // Solo se reporta lo publicado: así, todo lo `pending` con reportes abiertos fue ocultado por ellos.
+      if (!UUID.test(targetId)) throw httpError(404, 'No encontramos lo que quieres reportar.');
+      const [target] = await q(`SELECT id FROM ${table} WHERE id = $1 AND status = 'approved' FOR UPDATE`, [targetId]);
+      if (!target) throw httpError(404, 'No encontramos lo que quieres reportar.');
+    }
+    await q(
+      `INSERT INTO content_reports (target_type, target_id, reason, created_by_id) VALUES ($1, $2, $3, $4)
+       ON CONFLICT (target_type, target_id, created_by_id) DO NOTHING`,
+      [input.target_type, targetId, input.reason, userId],
+    );
+    if (!table) return { hidden: false };
+    const [{ open }] = await q(
+      "SELECT count(*)::int AS open FROM content_reports WHERE target_type = $1 AND target_id = $2 AND status = 'open'",
+      [input.target_type, targetId],
+    );
+    if (open < REPORTS_TO_HIDE) return { hidden: false };
+    const hidden = await q(`UPDATE ${table} SET status = 'pending' WHERE id = $1 AND status = 'approved' RETURNING id`, [
+      targetId,
+    ]);
+    return { hidden: hidden.length > 0 };
+  });
+}
+
+/** Cola de moderación: capturas y profes por revisar, y reportes abiertos agrupados por objetivo. */
+export async function moderationQueue() {
+  const [formats, professors, reports] = await Promise.all([
+    db.query(
+      `SELECT ${FORMAT_COLUMNS}, p.status AS professor_status,
+         (SELECT count(*)::int FROM content_reports r WHERE r.target_type = 'eval_format' AND r.target_id = f.id::text AND r.status = 'open') AS open_reports
+       FROM eval_formats f JOIN professors p ON p.id = f.professor_id
+       WHERE f.status = 'pending' ORDER BY f.created_date LIMIT 200`,
+    ),
+    db.query("SELECT id, full_name, created_date FROM professors WHERE status = 'pending' ORDER BY created_date LIMIT 200"),
+    db.query(
+      `SELECT target_type, target_id, count(*)::int AS count, array_agg(DISTINCT reason) AS reasons, min(created_date) AS first_at
+       FROM content_reports WHERE status = 'open' GROUP BY target_type, target_id ORDER BY count DESC, first_at LIMIT 200`,
+    ),
+  ]);
+  return { formats, professors, reports };
+}
+
+const FORMAT_ACTIONS = { approve: 'approved', reject: 'rejected', withdraw: 'withdrawn' } as const;
+const PROFESSOR_ACTIONS = { approve: 'approved', reject: 'rejected' } as const;
+
+export type ModerationInput =
+  | { target: 'eval_format'; id: string; action: keyof typeof FORMAT_ACTIONS }
+  | { target: 'professor'; id: string; action: keyof typeof PROFESSOR_ACTIONS }
+  | { target: 'reports'; target_type: string; target_id: string; action: 'resolve' | 'dismiss' };
+
+/**
+ * Decisión de un admin. Decidir sobre un formato o un profe cierra sus reportes abiertos.
+ * Aprobar un formato aprueba también a su profe (si alguien lo dio de alta con esa captura).
+ */
+export function moderate(adminId: string, input: ModerationInput): Promise<boolean> {
+  return db.tx(async (q) => {
+    if (input.target === 'reports') {
+      const targetId = input.target_id.toLowerCase();
+      const rows = await q(
+        `UPDATE content_reports SET status = $3 WHERE target_type = $1 AND target_id = $2 AND status = 'open' RETURNING id`,
+        [input.target_type, targetId, input.action === 'resolve' ? 'resolved' : 'dismissed'],
+      );
+      // Reportes infundados: lo que ocultaron vuelve a publicarse (solo se reporta lo aprobado).
+      const table = input.target_type === 'eval_format' ? 'eval_formats' : input.target_type === 'professor' ? 'professors' : null;
+      if (rows.length && input.action === 'dismiss' && table && UUID.test(targetId)) {
+        await q(`UPDATE ${table} SET status = 'approved' WHERE id = $1 AND status = 'pending'`, [targetId]);
+      }
+      return rows.length > 0;
+    }
+    if (input.target === 'eval_format') {
+      const status = FORMAT_ACTIONS[input.action];
+      const [current] = await q(
+        'SELECT p.status AS professor_status FROM eval_formats f JOIN professors p ON p.id = f.professor_id WHERE f.id = $1 FOR UPDATE OF f',
+        [input.id],
+      );
+      if (!current) return false;
+      // Un formato de un profe rechazado nunca se vería: aprobarlo sería un "ok" falso.
+      if (status === 'approved' && current.professor_status === 'rejected') {
+        throw httpError(409, 'El profe de este formato fue rechazado. Apruébalo primero o rechaza el formato.');
+      }
+      const [format] = await q('UPDATE eval_formats SET status = $2, reviewed_by_id = $3 WHERE id = $1 RETURNING professor_id', [
+        input.id, status, adminId,
+      ]);
+      if (status === 'approved') {
+        await q("UPDATE professors SET status = 'approved' WHERE id = $1 AND status = 'pending'", [format.professor_id]);
+      }
+    } else {
+      const [prof] = await q('UPDATE professors SET status = $2 WHERE id = $1 RETURNING id', [input.id, PROFESSOR_ACTIONS[input.action]]);
+      if (!prof) return false;
+      // Sus capturas pendientes ya no tienen a quién publicarse.
+      if (input.action === 'reject') {
+        await q("UPDATE eval_formats SET status = 'rejected', reviewed_by_id = $2 WHERE professor_id = $1 AND status = 'pending'", [
+          input.id, adminId,
+        ]);
+      }
+    }
+    await q(
+      "UPDATE content_reports SET status = 'resolved' WHERE target_type = $1 AND target_id = $2 AND status = 'open'",
+      [input.target, input.id],
+    );
+    return true;
+  });
+}
+
+// ---- "Mi parcial": materia + profe que lleva cada quien este semestre --------
+/** Materias del usuario en `term`, con el formato aprobado más reciente de su profe (si existe). */
+export async function listMyCourses(userId: string, term: string): Promise<Row[]> {
+  const courses = await db.query(
+    `SELECT c.subject_id, c.professor_id, c.term, p.full_name AS professor_name
+     FROM user_courses c LEFT JOIN professors p ON p.id = c.professor_id AND p.status = 'approved'
+     WHERE c.user_id = $1 AND c.term = $2 ORDER BY c.subject_id`,
+    [userId, term],
+  );
+  return Promise.all(courses.map(async (course) => {
+    if (!course.professor_name) return { ...course, professor_id: null, format: null };
+    const [format] = await db.query(
+      `SELECT ${FORMAT_COLUMNS} FROM eval_formats f JOIN professors p ON p.id = f.professor_id
+       WHERE ${PUBLIC_FORMAT} AND f.subject_id = $1 AND f.professor_id = $2
+       ORDER BY (f.term = $3) DESC, f.term DESC, f.created_date DESC LIMIT 1`,
+      [course.subject_id, course.professor_id, term],
+    );
+    return { ...course, format: format ?? null };
+  }));
+}
+
+export async function saveMyCourse(userId: string, input: { subject_id: string; professor_id: string | null; term: string }) {
+  if (input.professor_id) {
+    const [prof] = await db.query("SELECT id FROM professors WHERE id = $1 AND status = 'approved'", [input.professor_id]);
+    if (!prof) throw httpError(404, 'Ese profe no está en la lista.');
+  }
+  await db.query(
+    `INSERT INTO user_courses (user_id, subject_id, professor_id, term) VALUES ($1, $2, $3, $4)
+     ON CONFLICT (user_id, subject_id, term) DO UPDATE SET professor_id = EXCLUDED.professor_id`,
+    [userId, input.subject_id, input.professor_id, input.term],
+  );
 }
 
 // ---------------------------------------------------------------------------

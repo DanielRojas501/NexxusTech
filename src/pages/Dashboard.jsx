@@ -5,8 +5,9 @@ import SubjectCard from '@/components/dashboard/SubjectCard';
 import { searchSubjects } from '@/data/subjects';
 import DoubtModule from '@/components/dashboard/DoubtModule';
 import DailyChallenge from '@/components/dashboard/DailyChallenge';
+import MyParcial from '@/components/dashboard/MyParcial';
 
-/** Inicio: las 3 materias de lanzamiento, el reto del día y accesos directos. "Mi parcial" llega en la Fase 2. */
+/** Inicio: "mi parcial", las 3 materias de lanzamiento, el reto del día y accesos directos. */
 export default function Dashboard() {
   const [query, setQuery] = useState('');
   const results = useMemo(() => searchSubjects(query), [query]);
@@ -14,6 +15,7 @@ export default function Dashboard() {
   return (
     <div className="space-y-12">
       <Hero query={query} onQuery={setQuery} />
+      <MyParcial />
       <section className="space-y-6">
         <div>
           <h2 className="text-2xl sm:text-3xl font-bold">Tus materias</h2>

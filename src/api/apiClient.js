@@ -122,7 +122,24 @@ const functions = {
     request(`/functions/${encodeURIComponent(name)}`, { method: 'POST', body: payload }),
 };
 
-export const api = { auth, entities, functions };
+const query = (params) => {
+  const search = new URLSearchParams(Object.entries(params).filter(([, v]) => v != null && v !== ''));
+  return search.size ? `?${search}` : '';
+};
+
+/** Cátedra (formato de evaluación), reportes, "mi parcial" y moderación. */
+const catedra = {
+  professors: () => request('/catedra/professors'),
+  formats: (subjectId, professorId) => request(`/catedra/formats${query({ subject_id: subjectId, professor_id: professorId })}`),
+  createFormat: (data) => request('/catedra/formats', { method: 'POST', body: data }),
+  report: (data) => request('/reports', { method: 'POST', body: data }),
+  myCourses: (term) => request(`/me/courses${query({ term })}`),
+  saveCourse: (data) => request('/me/courses', { method: 'POST', body: data }),
+  moderationQueue: () => request('/admin/moderation'),
+  moderate: (data) => request('/admin/moderation', { method: 'POST', body: data }),
+};
+
+export const api = { auth, entities, functions, catedra };
 
 export async function invokeBackendFunction(name, payload) {
   return functions.invoke(name, payload);

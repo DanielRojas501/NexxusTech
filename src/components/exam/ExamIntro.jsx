@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { Timer, Calculator, BookMarked, ChartPie, Play } from 'lucide-react';
 import Pills from '@/components/sims/Pills';
 import { SUBJECTS } from '@/data/subjects';
+import { CALCULATOR, EXAM_TYPES, FORMULA_SHEET } from '@/lib/evalFormat';
 
 const FEATURES = [
   { icon: Timer, text: 'Cuenta regresiva real; se entrega sola al terminar el tiempo' },
@@ -10,7 +11,7 @@ const FEATURES = [
   { icon: ChartPie, text: 'Revisión de cada reactivo al finalizar' },
 ];
 
-export default function ExamIntro({ onStart }) {
+export default function ExamIntro({ onStart, formatFor = () => null }) {
   const [minutes, setMinutes] = useState('25');
   const [count, setCount] = useState('8');
   const [subject, setSubject] = useState(SUBJECTS[0].name);
@@ -23,6 +24,12 @@ export default function ExamIntro({ onStart }) {
       </div>
       <div className="panel p-6 sm:p-8 space-y-6">
         <div className="space-y-2"><div className="text-xs text-muted-foreground">Materia</div><Pills options={SUBJECTS.map((s) => ({ id: s.name, label: s.name }))} value={subject} onChange={setSubject} /></div>
+        {formatFor(subject) && (
+          <p className="rounded-lg bg-primary/10 px-3 py-2 text-sm">
+            Con las condiciones de {formatFor(subject).professor_name}: {EXAM_TYPES[formatFor(subject).exam_type].toLowerCase()},{' '}
+            {FORMULA_SHEET[formatFor(subject).allows_formula_sheet].toLowerCase()} y {CALCULATOR[formatFor(subject).allows_calculator].toLowerCase()}.
+          </p>
+        )}
         <div className="grid sm:grid-cols-2 gap-6">
           <div className="space-y-2"><div className="text-xs text-muted-foreground">Duración</div><Pills options={['15', '25', '40'].map((m) => ({ id: m, label: `${m} min` }))} value={minutes} onChange={setMinutes} /></div>
           <div className="space-y-2"><div className="text-xs text-muted-foreground">Reactivos</div><Pills options={['6', '8', '10'].map((m) => ({ id: m, label: m }))} value={count} onChange={setCount} /></div>
