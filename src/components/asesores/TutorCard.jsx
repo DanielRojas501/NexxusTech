@@ -1,4 +1,7 @@
 import { BadgeCheck, CalendarPlus, Clock, Star } from 'lucide-react';
+import { SUBJECTS } from '@/data/subjects';
+
+const subjectLabel = (s) => SUBJECTS.find((x) => x.id === s)?.name || s;
 import { Button } from '@/components/ui/button';
 
 export default function TutorCard({ tutor, onBook }) {
@@ -32,9 +35,16 @@ export default function TutorCard({ tutor, onBook }) {
 
       <div className="flex flex-wrap gap-1.5">
         {subjects.map((s) => (
-          <span key={s} className="rounded-full bg-secondary px-2.5 py-0.5 text-[11px] text-muted-foreground">{s}</span>
+          <span key={s} className="rounded-full bg-secondary px-2.5 py-0.5 text-[11px] text-muted-foreground">{subjectLabel(s)}</span>
         ))}
       </div>
+
+      {tutor.match && (
+        <p className={`text-xs ${tutor.match === 'professor' ? 'text-verde-400' : 'text-muted-foreground'}`}>
+          {tutor.match === 'professor' ? `Llevó la materia con ${tutor.professor_name || 'tu profe'}` : `Llevó la materia${tutor.professor_name ? ` con ${tutor.professor_name}` : ''}`}
+          {tutor.grade ? ` · sacó ${tutor.grade}` : ''}
+        </p>
+      )}
 
       <div className="mt-auto flex items-center justify-between gap-3 pt-1">
         <div className="text-xs font-mono text-muted-foreground flex flex-col gap-0.5">

@@ -121,6 +121,12 @@ export function createRateLimiters() {
       key: (req) => `bot|${req.userId ?? clientIp(req)}`,
       message: 'Has hecho muchas preguntas seguidas. Espera unos minutos.',
     }),
+    /** "Me atoré": cada foto cuesta; la cuota diaria vive en la DB, esto frena ráfagas. */
+    stuck: limiter('stuck', {
+      windowMs: 10 * MINUTE, limit: 10,
+      key: (req) => `stuck|${req.userId ?? clientIp(req)}`,
+      message: 'Subiste muchas fotos seguidas. Espera unos minutos.',
+    }),
     writes: limiter('writes', {
       windowMs: 15 * MINUTE, limit: 600,
       key: (req) => `write|${req.userId ?? clientIp(req)}`,

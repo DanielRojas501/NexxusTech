@@ -43,9 +43,10 @@ export default function Terminos() {
 
       <h2>5. Asesorías</h2>
       <p>
-        Los asesores son personas independientes, no empleados de ApoyandoTec. La plataforma los conecta contigo y procesa
-        el pago. Cuando se activen los pagos de asesorías, la política de cancelación y reembolso se publicará antes de
-        que puedas pagar.
+        Los asesores son personas independientes, no empleados de ApoyandoTec. Mientras el pago en línea no esté disponible,
+        enviar una solicitud comparte tu correo con el asesor y ustedes acuerdan la sesión y el pago directamente; ApoyandoTec
+        no interviene en ese acuerdo. Cuando se activen los pagos de asesorías, la política de cancelación y reembolso se
+        publicará antes de que puedas pagar.
       </p>
 
       <h2>6. Pagos y reembolsos</h2>

@@ -383,9 +383,25 @@ CREATE TABLE user_courses (                                              -- "mi 
 
 ---
 
-## Fase 3 · Loop principal "Me atoré"
+## Fase 3 · Loop principal "Me atoré" ✅ HECHA (2026-11-29)
 
 **Objetivo:** foto del ejercicio → Profe Bot ubica el paso donde falló y da una pista socrática (nunca la solución) → botón "hablar con un asesor que llevó esta materia con este profe".
+
+**Decisiones tomadas (valores por defecto):** Claude Sonnet 5.5 para la foto con el SDK oficial (`STUCK_MODEL`, configurable); las fotos no se guardan; 3 fotos al día gratis (20 en Premium); la solicitud a un asesor va sin pago, por correo. `npm run check` en verde (98 pruebas del servidor + 7 de `test:launch`).
+
+**Lo que cambió respecto a lo planeado:**
+- **Seguimientos con el Profe Bot de texto actual** (endpoint compatible con OpenAI), no con Haiku 5.5. Así no se cambia de proveedor lo que ya funciona. En una conversación con foto, el contexto es la transcripción que guardó el servidor; lo que mande el cliente se ignora. Pasar el texto a Claude es cambiar `askProvider` en `server/ai.ts`.
+- **Nada medido con fotos reales todavía (decisión 2).** El criterio 1 (≥ 70 % de paso correcto, 0 % de fugas, ≤ $0.50 MXN) se mide con `npm run eval:stuck -- <carpeta> --confirmo-gasto` cuando juntes las fotos anotadas. Las pruebas automáticas usan un Claude falso.
+- **Fuga del resultado:** el modelo devuelve `resultado_final` en salida estructurada (`output_config.format`). Si la pista lo contiene (números con 0.5 % de tolerancia, o el texto si no es numérico), se pide otra pista **sin reenviar la foto**, y si vuelve a fugarse se sustituye por una genérica sobre el paso. Se usa `fallbacks: "default"` por si el modelo declina.
+- **Costo real:** cada foto reserva 30 centavos del presupuesto diario y luego se ajusta al costo real calculado con `usage` (precios fijos en `server/ai.ts`, marcados con `ponytail:`).
+- **Esquema:** no se agregó `bookings.scheduled_at` (basta `date`); sí `users.ai_photos_date`, que faltaba en el plan.
+- **Reservas:** con `BOOKING_PAYMENTS_ENABLED` apagado, toda reserva nace `requested`, también desde Asesores, no solo desde el loop. El asesor recibe un correo con el del alumno (el diálogo lo avisa antes de enviar), ve "Solicitudes que recibí" y puede rechazarlas. El alumno puede cancelar su solicitud. `GET /api/config` le dice al frontend si el cobro está prendido.
+- **Etiquetas de asesor:** "Quiero ser asesor" ofrece las 3 materias de lanzamiento (mismos ids que reservas y fotos) en lugar de las 7 etiquetas sueltas. Los perfiles viejos conservan sus etiquetas.
+- **Anti-abuso de solicitudes:** pedir asesoría exige correo verificado, una sola solicitud abierta por asesor y máximo 5 intentos al día por alumno (crear y borrar no reinicia el tope). El alumno ve si el correo al asesor sí salió (`notified`).
+- **Code review:** se corrigió que el tope de gasto no contaba las fotos que Claude rechazaba o devolvía mal (se cobran igual) y que los asesores que eligieron la materia al postularse no aparecían (ahora salen después de quienes la registraron como llevada). También: el filtro de fugas no detectaba "4 s" ni fracciones, los parámetros de la URL de Asesores se arrastraban al cambiar de materia, las solicitudes rechazadas no se podían quitar, el encabezado de Asesores prometía Stripe con el cobro apagado, se veían ids ("quimica-general") en vez de nombres, y el panel del asesor fallaba en silencio.
+- **Aviso de privacidad y términos (borrador):** agregan a Anthropic como receptor de la foto, que la foto no se guarda y que la solicitud comparte el correo con el asesor.
+
+**Pruebas a mano antes de desplegar:** ver "Fase 3: verificación manual" al final.
 
 **Requisitos de entrada:** A-3 y A-4 de la Fase 0 desplegados (cuota en la DB, rol `system`, historial en el servidor). Sin eso no se habilita la subida de fotos.
 
@@ -417,6 +433,7 @@ ALTER TABLE ai_conversations ADD COLUMN kind         text NOT NULL DEFAULT 'text
 ALTER TABLE ai_conversations ADD COLUMN helpful      boolean;                -- 👍/👎
 ALTER TABLE ai_conversations ADD COLUMN escalated_at timestamptz;
 ALTER TABLE users ADD COLUMN ai_photos_today integer NOT NULL DEFAULT 0;
+ALTER TABLE users ADD COLUMN ai_photos_date  date;
 
 CREATE TABLE tutor_courses (
   tutor_id     uuid NOT NULL REFERENCES tutor_profiles(id) ON DELETE CASCADE,
@@ -811,3 +828,16 @@ Lo que las pruebas automáticas no cubren porque necesita Stripe en modo test, c
 6. **Mi parcial:** en el inicio elige un profe con formato aprobado y fechas futuras; debe decir "Faltan N días para tu parcial X".
 7. **Simulacro:** con un profe que no deja calculadora, el botón de calculadora no aparece en el examen.
 8. **Siembra inicial:** antes de anunciarlo, captura y aprueba los profes y formatos de las 3 materias (riesgo de "arranque en frío").
+
+---
+
+## Fase 3: verificación manual
+
+1. **Configura** `ANTHROPIC_API_KEY` en Railway. Sin ella, "Me atoré" responde 503. Pon también un límite de gasto en la consola de Anthropic.
+2. **Evaluación con fotos reales (decisión 2):** junta 40-60 fotos de las 3 materias con su `labels.json` y corre `npm run eval:stuck -- <carpeta> --confirmo-gasto`. Si Haiku 5.5 da lo mismo, cambia `STUCK_MODEL=claude-haiku-5-5` (≈ 20 veces más barato) y vuelve a correrla.
+3. **En el celular:** desde una materia toca "Me atoré", toma la foto con la cámara y confirma que la pista llega en menos de ~10 s en 4G, que dice "Revisa tu paso N" y que nunca da el resultado.
+4. **Fotos que no son ejercicio** (una selfie, un meme): debe pedir una foto más clara, sin inventar pasos.
+5. **Cuota:** la 4.ª foto del día con una cuenta gratis muestra el límite.
+6. **Seguimiento:** pregunta algo sobre la pista; la respuesta debe referirse a tu ejercicio.
+7. **Asesor:** con un asesor que registró la materia y el profe, "¿No basta? Habla con un asesor" lo muestra primero con "Llevó la materia con …". Envía la solicitud y revisa que al asesor le llegue el correo con el tuyo, y que la vea en "Solicitudes que recibí".
+8. **Privacidad:** revisa en la base que `ai_conversations` y `ai_messages` solo tengan texto (ningún base64).

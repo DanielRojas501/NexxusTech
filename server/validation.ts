@@ -104,6 +104,7 @@ export const bookingCreateSchema = z.object({
   subject: z.string().trim().max(64).optional(),
   date: isoDate,
   hours: hoursSchema.default(1),
+  conversation_id: z.string().uuid().optional(), // la pista de "Me atoré" de la que viene la solicitud
 });
 export const bookingUpdateSchema = z.object({ date: isoDate }).partial();
 
@@ -197,6 +198,18 @@ export const moderationSchema = z.discriminatedUnion('target', [
     action: z.enum(['resolve', 'dismiss']),
   }).strict(),
 ]);
+
+export const tutorCourseSchema = z
+  .object({
+    subject_id: launchSubject,
+    professor_id: uuid.nullable().default(null),
+    term_taken: term.nullable().default(null),
+    grade: z.number().int().min(70).max(100).nullable().default(null),
+  })
+  .strict();
+
+export const stuckQuerySchema = z.object({ subject_id: launchSubject, professor_id: uuid.optional() });
+export const rateHintSchema = z.object({ conversation_id: uuid, helpful: z.boolean() }).strict();
 
 export const courseSchema = z
   .object({ subject_id: launchSubject, professor_id: uuid.nullable(), term })

@@ -22,6 +22,7 @@ export default function Privacidad() {
         <li><strong>Cuenta:</strong> correo electrónico, contraseña (guardada solo como hash; nunca en texto claro) y, si lo agregas, tu nombre.</li>
         <li><strong>Uso académico:</strong> ejercicios resueltos, avance por materia, resultados de simulacros, puntos (XP) y racha de estudio.</li>
         <li><strong>Profe Bot:</strong> las preguntas que escribes, el contexto del ejercicio en el que estás y las respuestas del tutor. Se guardan para continuar la conversación.</li>
+        <li><strong>Fotos de ejercicios ("Me atoré"):</strong> la foto se envía al proveedor de IA para leerla y <strong>no se guarda</strong>; solo conservamos la transcripción en texto de los pasos y la pista. Evita que en la foto aparezcan tu nombre, tu matrícula o tu cara.</li>
         <li><strong>Contenido que publicas:</strong> lo que compartes en Cátedra y, si te registras como asesor, tu perfil público (nombre, descripción, materias, tarifa y foto si la agregas).</li>
         <li><strong>Asesorías y pagos:</strong> fecha, duración y monto de las reservas. Los datos de tu tarjeta los recibe y guarda Stripe; nosotros no los vemos ni los almacenamos.</li>
         <li><strong>Datos técnicos:</strong> dirección IP, que usamos para limitar intentos de acceso y prevenir abusos, y que se borra en un plazo de horas.</li>
@@ -47,7 +48,9 @@ export default function Privacidad() {
       <p>Solo con proveedores que nos ayudan a operar la plataforma, y únicamente lo necesario para cada servicio:</p>
       <ul>
         <li><strong>Railway</strong> (alojamiento del servidor y la base de datos, en Estados Unidos).</li>
-        <li><strong>[PROVEEDOR DE IA: confirmar, hoy OpenAI]</strong>: recibe tus preguntas a Profe Bot y el contexto del ejercicio para generar la pista. No le enviamos tu correo ni tu nombre.</li>
+        <li><strong>[PROVEEDOR DE IA DE TEXTO: confirmar, hoy OpenAI]</strong>: recibe tus preguntas a Profe Bot y el contexto del ejercicio para generar la pista. No le enviamos tu correo ni tu nombre.</li>
+        <li><strong>Anthropic</strong>: recibe la foto de tu ejercicio para ubicar el paso donde fallaste. No le enviamos tu correo ni tu nombre.</li>
+        <li><strong>El asesor que elijas</strong>: si le envías una solicitud de asesoría, le compartimos tu correo para que se pongan de acuerdo.</li>
         <li><strong>Stripe</strong>: procesa los pagos.</li>
         <li><strong>Resend</strong>: envía los correos de verificación y de restablecimiento de contraseña.</li>
       </ul>

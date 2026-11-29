@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { CalendarPlus, Loader2 } from 'lucide-react';
 import {
   Dialog,
@@ -11,7 +11,8 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import Pills from '@/components/sims/Pills';
-import { api } from '@/api/apiClient';
+import { api, getPublicConfig } from '@/api/apiClient';
+import { SUBJECTS } from '@/data/subjects';
 import { useAuth } from '@/lib/AuthContext';
 import { commissionOf, openStripeCheckout, todayKey } from '@/lib/monetization';
 
@@ -21,15 +22,28 @@ const HOURS = [
   { id: '2', label: '2 horas' },
 ];
 
-export default function BookingDialog({ tutor, open, onClose }) {
+/**
+ * Reserva de asesoría. Con el cobro en la plataforma apagado (Fase 3) se envía como solicitud: el
+ * asesor la recibe por correo junto con el correo del alumno y se ponen de acuerdo.
+ */
+export default function BookingDialog({ tutor, open, onClose, subjectId, conversationId, onRequested }) {
   const { user } = useAuth();
+  const [payments, setPayments] = useState(null);
+  const [sent, setSent] = useState(null); // null | { notified }
+  useEffect(() => {
+    if (open) getPublicConfig().then((c) => setPayments(!!c.booking_payments_enabled)).catch(() => setPayments(false));
+    setSent(null);
+  }, [open]);
   const [date, setDate] = useState('');
   const [hours, setHours] = useState('1');
   const [subject, setSubject] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
-  const subjects = (tutor?.subjects_offered || []).map((s) => ({ id: s, label: s }));
+  const launchSubject = SUBJECTS.find((s) => s.id === subjectId);
+  const subjects = launchSubject
+    ? [{ id: launchSubject.id, label: launchSubject.name }]
+    : (tutor?.subjects_offered || []).map((s) => ({ id: s, label: s }));
   const total = useMemo(() => {
     const h = Number(hours) || 1;
     return Math.round((tutor?.hourly_rate || 0) * h * 100) / 100;
@@ -49,8 +63,14 @@ export default function BookingDialog({ tutor, open, onClose }) {
         subject: subject || subjects[0]?.id || '',
         date,
         hours: Number(hours),
+        ...(conversationId && { conversation_id: conversationId }),
       });
       // Precio, comisión y estado los calcula el servidor; aquí solo se muestran como vista previa.
+      if (booking.status === 'requested') {
+        setSent({ notified: booking.notified });
+        onRequested?.(booking);
+        return;
+      }
       await openStripeCheckout({ kind: 'booking', booking_id: booking.id });
     } catch (e) {
       setError(e?.message || 'No se pudo iniciar la pasarela de pago.');
@@ -96,11 +116,25 @@ export default function BookingDialog({ tutor, open, onClose }) {
               <div className="flex justify-between font-semibold border-t border-border pt-1"><span>Total a pagar</span><span className="font-mono text-dorado-300">${total.toFixed(2)} MXN</span></div>
             </div>
             {error && <p className="text-xs text-destructive">{error}</p>}
-            <Button onClick={confirm} disabled={busy} className="w-full">
-              {busy ? <Loader2 className="w-4 h-4 mr-1.5 animate-spin" /> : <CalendarPlus className="w-4 h-4 mr-1.5" />}
-              Pagar y confirmar sesión
-            </Button>
-            <p className="text-[11px] text-muted-foreground text-center">Pago seguro con Stripe · El asesor recibe el 85%</p>
+            {sent ? (
+              <p className="rounded-xl border border-verde-500/40 bg-verde-500/10 p-3 text-sm">
+                {sent.notified
+                  ? <>Listo: le avisamos a {tutor?.full_name} por correo. Te escribirá a tu correo para ponerse de acuerdo.</>
+                  : <>Listo: {tutor?.full_name} verá tu solicitud la próxima vez que entre y te escribirá a tu correo.</>}
+              </p>
+            ) : (
+              <>
+                <Button onClick={confirm} disabled={busy || payments === null} className="w-full">
+                  {busy ? <Loader2 className="w-4 h-4 mr-1.5 animate-spin" /> : <CalendarPlus className="w-4 h-4 mr-1.5" />}
+                  {payments ? 'Pagar y confirmar sesión' : 'Enviar solicitud'}
+                </Button>
+                <p className="text-[11px] text-muted-foreground text-center">
+                  {payments
+                    ? 'Pago seguro con Stripe · El asesor recibe el 85%'
+                    : 'El pago en línea llega pronto. Al enviar la solicitud compartimos tu correo con el asesor para que se pongan de acuerdo.'}
+                </p>
+              </>
+            )}
           </>
         )}
       </DialogContent>

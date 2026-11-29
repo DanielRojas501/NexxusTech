@@ -14,8 +14,8 @@
 | Examen | `/examen` | Simulacro de parcial de una materia, cronometrado, con calculadora y formulario. |
 | Cátedra | `/catedra` | Formato de evaluación por profe y materia: ponderaciones, tipo de examen, formulario, calculadora y fechas de parciales. Solo campos cerrados, moderados antes de publicarse y con botón de reporte. |
 | Moderación | `/admin/moderacion` | Solo `role = 'admin'` (se asigna por SQL): aprobar o rechazar formatos y profes, y atender reportes. |
-| Profe Bot | `/tutor` | Tutor IA con el contexto del ejercicio o simulador (en modo simulado si no hay `AI_API_KEY`). |
-| Asesores | `/asesores` | Directorio de asesores estudiantes; se agenda y paga una sesión con Stripe. |
+| Me atoré / Profe Bot | `/tutor` | Foto del ejercicio → Claude ubica el paso donde fallaste y da una pista (sin el resultado) → seguimientos de texto con Profe Bot → "hablar con un asesor que llevó esta materia con tu profe". La foto no se guarda. |
+| Asesores | `/asesores` | Asesores que llevaron cada materia (primero con tu profe). Con el cobro apagado, reservar envía una solicitud por correo al asesor; él ve sus solicitudes y registra las materias que llevó. |
 | Aviso de privacidad / Términos | `/privacidad`, `/terminos` | Públicas. **Borrador** pendiente de revisión legal (`src/lib/legal.ts`). |
 
 **Materias de lanzamiento:** Física General / Dinámica, Química General y Ecuaciones Diferenciales (`LAUNCH_SUBJECT_IDS` en `src/data/subjects.js`). El contenido de las otras 15 materias sigue en `src/data/` pero sin catálogo ni ruta; para reactivar una basta con agregar su id.
@@ -98,7 +98,7 @@ NexxusTech/
 ## Pruebas y verificación
 ```bash
 npm run test:launch       # 7 pruebas: solo las 3 materias en catálogo, búsqueda, examen y Laboratorio
-npm run test:server       # 83 pruebas (JWT, mass-assignment, reservas y pagos, cuota de IA, migraciones, rate limit, racha…)
+npm run test:server       # 98 pruebas (JWT, mass-assignment, reservas y pagos, cuota de IA, migraciones, rate limit, racha…)
 npm run typecheck:server  # tipos del backend
 npm run typecheck         # frontend (checkJs por archivo con // @ts-check)
 npm run check             # todo lo anterior + lint + build
@@ -119,6 +119,7 @@ El servidor Express sirve el frontend compilado y la API en el **mismo dominio**
    | `BOOKING_PAYMENTS_ENABLED` | — | `false` por defecto en producción: el checkout de asesorías responde 503 hasta activarlo con `true`. |
    | `RESEND_API_KEY`, `MAIL_FROM` | para restablecer contraseña y verificar correo | Sin proveedor, `/forgot-password` responde 503 y nadie puede verificar su correo (Profe Bot queda solo en modo simulado). |
    | `AI_API_KEY`, `AI_API_URL`, `AI_MODEL` | — | Sin llave, Profe Bot responde en modo simulado. |
+   | `ANTHROPIC_API_KEY`, `STUCK_MODEL` | para "Me atoré" | Sin llave, subir foto responde 503. `STUCK_MODEL` es `claude-sonnet-5-5` por defecto. Antes de cambiar de modelo corre `npm run eval:stuck` con fotos reales. |
    | `AI_DAILY_BUDGET_MXN` | — | Tope global de gasto en IA por día (50 por defecto). Al llegar, Profe Bot responde en modo simulado hasta el día siguiente. Pon también un límite mensual en el panel del proveedor. |
 3. Build y arranque: `npm ci && npm run build` → `npm start` (`NODE_ENV=production` ya está en el script; cualquier valor distinto de `development`/`test` se trata como producción).
 4. Healthcheck: `GET /api/health` (hace `SELECT 1`; responde 503 si la base no contesta en 2 s). `GET /api/live` solo indica que el proceso responde.

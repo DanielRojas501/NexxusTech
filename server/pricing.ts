@@ -37,3 +37,8 @@ export const PREMIUM_DAILY_AI_CALLS = 200;
 // ponytail: costo fijo estimado por llamada de texto (gpt-4o-mini ≈ 0.3 centavos); la Fase 3 lo cambia
 // por el costo real calculado con `usage` de cada respuesta, cuando entren las fotos.
 export const AI_CALL_COST_CENTS = 1;
+
+/** "Me atoré": fotos por día. Cada foto reserva un costo estimado y luego se ajusta al real (`usage`). */
+export const FREE_DAILY_AI_PHOTOS = 3;
+export const PREMIUM_DAILY_AI_PHOTOS = 20;
+export const AI_PHOTO_COST_CENTS = 30; // ≈ $0.30 MXN con Sonnet 5.5 (docs/plan.md, unit economics)

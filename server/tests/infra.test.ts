@@ -80,7 +80,7 @@ describe('M-6: migraciones numeradas', () => {
       await db.close(); // PGlite deja la carpeta en estado sucio si el proceso sale sin cerrar
       console.log(JSON.stringify({ versions, users, booking, columns, restrict, insights }));
     `);
-    assert.deepEqual(result.versions, ['001', '002', '003', '004', '005']);
+    assert.deepEqual(result.versions, ['001', '002', '003', '004', '005', '006']);
     assert.equal(result.users, 2, 'los usuarios siguen ahí');
     assert.deepEqual(result.booking, { status: 'confirmed', stripe_session_id: 'cs_old' });
     assert.equal(result.columns, 2, 'las columnas nuevas de users existen');
@@ -96,7 +96,7 @@ describe('M-6: migraciones numeradas', () => {
       await db.close();
       console.log(JSON.stringify({ again, rows }));
     `);
-    assert.deepEqual(result, { again: [], rows: 5 });
+    assert.deepEqual(result, { again: [], rows: 6 });
   });
 
   it('dos arranques simultáneos sobre la misma base aplican cada migración una sola vez', async () => {
@@ -105,7 +105,7 @@ describe('M-6: migraciones numeradas', () => {
     const [a, b] = await Promise.all([migrate(), migrate()]);
     assert.deepEqual([...a, ...b], ['003_rate_limits.sql'], 'solo uno de los dos la aplica');
     const rows = await db.query('SELECT version FROM schema_migrations ORDER BY version');
-    assert.deepEqual(rows.map((r) => r.version), ['001', '002', '003', '004', '005']);
+    assert.deepEqual(rows.map((r) => r.version), ['001', '002', '003', '004', '005', '006']);
   });
 });
 

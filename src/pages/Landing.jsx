@@ -11,11 +11,11 @@ const NOW = [
   { icon: Activity, title: 'Simuladores en vivo', desc: 'Mueve la masa, el resorte o la velocidad y mira cómo cambia todo al instante.' },
 ];
 
-/** El loop principal; llega en la Fase 3 (docs/plan.md). Hasta entonces se anuncia como "próximamente". */
-const SOON = [
+/** El loop principal (Fase 3). */
+const LOOP = [
   { icon: Camera, title: 'Sube la foto de tu ejercicio', desc: 'Tal cual lo tienes en el cuaderno.' },
   { icon: Footprints, title: 'Te decimos en qué paso te atoraste', desc: 'Una pista sobre ese paso, sin darte la solución.' },
-  { icon: UserRound, title: 'Y si no basta, un asesor', desc: 'Alguien que ya llevó esa materia con tu profe.' },
+  { icon: UserRound, title: 'Y si no basta, un asesor', desc: 'Alguien que ya llevó esa materia con tu profe. Por ahora los conectamos por correo.' },
 ];
 
 export default function Landing() {
@@ -84,12 +84,12 @@ export default function Landing() {
 
         <section className="max-w-6xl mx-auto px-5 mt-20 mb-20 space-y-5">
           <div className="text-center">
-            <span className="inline-block rounded-full bg-dorado-500/15 text-dorado-300 px-3 py-1 text-xs font-medium">Próximamente</span>
+            <span className="inline-block rounded-full bg-dorado-500/15 text-dorado-300 px-3 py-1 text-xs font-medium">Nuevo</span>
             <h2 className="mt-3 text-2xl font-bold">Cuando te atores a media tarea</h2>
           </div>
           <ol className="grid sm:grid-cols-3 gap-4">
-            {SOON.map((f, i) => (
-              <li key={f.title} className="panel p-5 opacity-80">
+            {LOOP.map((f, i) => (
+              <li key={f.title} className="panel p-5">
                 <div className="flex items-center gap-2 text-xs font-mono text-muted-foreground">
                   <span className="w-6 h-6 rounded-full grid place-items-center bg-secondary">{i + 1}</span>
                   <f.icon className="w-4 h-4" />

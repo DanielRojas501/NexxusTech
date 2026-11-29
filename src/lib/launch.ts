@@ -5,6 +5,12 @@ import { localDay } from './streakRules.js';
 /** Materias de lanzamiento (CLAUDE.md). Para reactivar otra materia basta con agregar su id. */
 export const LAUNCH_SUBJECT_IDS = ['fisica-dinamica', 'quimica-general', 'ecuaciones-diferenciales'] as const;
 export type LaunchSubjectId = (typeof LAUNCH_SUBJECT_IDS)[number];
+/** Nombres para textos del servidor (correos); el frontend usa los de src/data/subjects*.js. */
+export const LAUNCH_SUBJECT_NAMES: Record<string, string> = {
+  'fisica-dinamica': 'Física General / Dinámica',
+  'quimica-general': 'Química General',
+  'ecuaciones-diferenciales': 'Ecuaciones Diferenciales',
+};
 
 export const TERM_PATTERN = /^\d{4}-(1|2)$/;
 

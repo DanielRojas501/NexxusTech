@@ -5,30 +5,43 @@ import TutorCard from '@/components/asesores/TutorCard';
 import ApplyTutorDialog from '@/components/asesores/ApplyTutorDialog';
 import BookingDialog from '@/components/monetization/BookingDialog';
 import CheckoutSuccess from '@/components/monetization/CheckoutSuccess';
-import { api } from '@/api/apiClient';
+import { api, getPublicConfig } from '@/api/apiClient';
 import { useAuth } from '@/lib/AuthContext';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
+import MyTutorPanel from '@/components/asesores/MyTutorPanel';
+import { SUBJECTS } from '@/data/subjects';
 
-export const SUBJECT_OPTIONS = [
-  { id: 'Cálculo', label: 'Cálculo' },
-  { id: 'Estática', label: 'Estática' },
-  { id: 'Termodinámica', label: 'Termodinámica' },
-  { id: 'Física', label: 'Física' },
-  { id: 'Programación', label: 'Programación' },
-  { id: 'Química', label: 'Química' },
-  { id: 'Álgebra', label: 'Álgebra' },
-];
+/** Materias que puede ofrecer un asesor: las de lanzamiento (mismos ids que reservas y "Me atoré"). */
+export const SUBJECT_OPTIONS = SUBJECTS.map((s) => ({ id: s.id, label: s.name }));
 
 const STATUS_LABEL = {
+  requested: 'Solicitud enviada',
+  declined: 'Rechazada',
+  awaiting_payment: 'Pago en curso',
   pending: 'Por pagar',
   confirmed: 'Confirmada',
   completed: 'Completada',
 };
 
+// Desde "Me atoré" se llega con ?subject=<materia>&professor=<profe>&conversation=<pista>.
+const params = () => new URLSearchParams(window.location.search);
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const uuidParam = (name) => (UUID.test(params().get(name) || '') ? params().get(name) : undefined);
+
 export default function Asesores() {
   const { user } = useAuth();
-  const [subject, setSubject] = useState('todas');
+  const [subject, setSubject] = useState(() => (SUBJECTS.some((s) => s.id === params().get('subject')) ? params().get('subject') : 'todas'));
+  // El profe y la pista solo valen para la materia con la que se llegó; al cambiar de materia se olvidan.
+  const [origin] = useState(() => ({ subject: params().get('subject'), professor: uuidParam('professor'), conversation: uuidParam('conversation') }));
+  const fromLoop = subject === origin.subject;
+  const professorId = fromLoop ? origin.professor : undefined;
+  const conversationId = fromLoop ? origin.conversation : undefined;
+  const [payments, setPayments] = useState(null);
+  const { checkUserAuth } = useAuth();
+  useEffect(() => {
+    getPublicConfig().then((c) => setPayments(!!c.booking_payments_enabled)).catch(() => setPayments(false));
+  }, []);
   const [tutors, setTutors] = useState([]);
   const [loadingTutors, setLoadingTutors] = useState(true);
   const [bookings, setBookings] = useState([]);
@@ -38,8 +51,11 @@ export default function Asesores() {
   useEffect(() => {
     let cancelled = false;
     setLoadingTutors(true);
-    api.entities.TutorProfile
-      .filter(subject === 'todas' ? {} : { subjects_offered: subject }, { sort: '-total_sessions', limit: 50 })
+    // Con una materia de lanzamiento: quienes la llevaron, primero con tu profe. Si no, el directorio completo.
+    const launch = SUBJECTS.some((s) => s.id === subject);
+    (launch
+      ? api.tutors.forSubject(subject, professorId)
+      : api.entities.TutorProfile.filter(subject === 'todas' ? {} : { subjects_offered: subject }, { sort: '-total_sessions', limit: 50 }))
       .then((page) => {
         if (!cancelled) setTutors(page || []);
       })
@@ -52,7 +68,7 @@ export default function Asesores() {
     return () => {
       cancelled = true;
     };
-  }, [subject]);
+  }, [subject, professorId]);
 
   useEffect(() => {
     let cancelled = false;
@@ -80,7 +96,10 @@ export default function Asesores() {
             <span className="text-xs uppercase tracking-widest text-dorado-300">Red de asesores</span>
             <h1 className="text-3xl sm:text-4xl font-bold mt-2">Asesorías de ingeniería</h1>
             <p className="text-muted-foreground mt-2 max-w-2xl">
-              Encuentra a alguien que ya pasó la materia. El pago se procesa con Stripe y la plataforma retiene el 15 % de comisión.
+              Encuentra a alguien que ya pasó la materia, de preferencia con tu profe.{' '}
+              {payments
+                ? 'El pago se procesa con Stripe y la plataforma retiene el 15 % de comisión.'
+                : 'Por ahora envías una solicitud y se ponen de acuerdo por correo; el pago en línea llega pronto.'}
             </p>
           </div>
           {user && !user.is_guest ? (
@@ -100,7 +119,7 @@ export default function Asesores() {
 
         <div className="overflow-x-auto -mx-4 px-4 sm:mx-0 sm:px-0">
           <Pills
-            options={[{ id: 'todas', label: 'Todas' }, ...SUBJECT_OPTIONS]}
+            options={[{ id: 'todas', label: 'Todas' }, ...SUBJECTS.map((s) => ({ id: s.id, label: s.name }))]}
             value={subject}
             onChange={setSubject}
           />
@@ -117,10 +136,12 @@ export default function Asesores() {
         ) : (
           <div className="panel py-16 text-center">
             <Inbox className="w-8 h-8 mx-auto text-muted-foreground" />
-            <p className="mt-3 text-sm text-muted-foreground">Aún no hay asesores en esta materia.</p>
+            <p className="mt-3 text-sm text-muted-foreground">Aún no hay asesores que hayan registrado esta materia.</p>
           </div>
         )}
       </section>
+
+      {user?.is_tutor && <MyTutorPanel />}
 
       {bookings.length > 0 && (
         <section className="space-y-4">
@@ -129,7 +150,7 @@ export default function Asesores() {
             {bookings.map((b) => (
               <div key={b.id} className="panel p-4 flex flex-wrap items-center justify-between gap-3 text-sm">
                 <div>
-                  <div className="font-semibold">{b.tutor_name} · {b.subject}</div>
+                  <div className="font-semibold">{b.tutor_name} · {SUBJECTS.find((s) => s.id === b.subject)?.name || b.subject}</div>
                   <div className="text-xs text-muted-foreground font-mono">
                     {b.date} · {b.hours} h · ${Number(b.total_amount).toFixed(2)} MXN
                   </div>
@@ -152,8 +173,15 @@ export default function Asesores() {
         </section>
       )}
 
-      <BookingDialog tutor={bookingTutor} open={!!bookingTutor} onClose={() => setBookingTutor(null)} />
-      <ApplyTutorDialog open={applyOpen} onClose={() => setApplyOpen(false)} onCreated={() => setSubject('todas')} />
+      <BookingDialog
+        tutor={bookingTutor}
+        open={!!bookingTutor}
+        onClose={() => setBookingTutor(null)}
+        subjectId={SUBJECTS.some((s) => s.id === subject) ? subject : undefined}
+        conversationId={conversationId}
+        onRequested={(booking) => setBookings((list) => [booking, ...list])}
+      />
+      <ApplyTutorDialog open={applyOpen} onClose={() => setApplyOpen(false)} onCreated={() => { setSubject('todas'); checkUserAuth(); }} />
     </div>
   );
 }

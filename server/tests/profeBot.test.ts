@@ -140,7 +140,7 @@ describe('A-3: la verificación no rompe otras cosas', () => {
     const base = { APP_URL: 'https://app.example.com', DATABASE_URL: 'postgres://u:p@localhost:5432/x', JWT_SECRET: 'a'.repeat(48) };
     const withoutMail = start({ ...base, AI_API_KEY: 'sk-x' });
     assert.notEqual(withoutMail.status, 0);
-    assert.match(withoutMail.stderr, /AI_API_KEY requiere RESEND_API_KEY/);
+    assert.match(withoutMail.stderr, /ANTHROPIC_API_KEY requieren RESEND_API_KEY/);
     assert.equal(start({ ...base, AI_API_KEY: 'sk-x', RESEND_API_KEY: 're_x', MAIL_FROM: 'a@b.mx' }).status, 0);
     assert.equal(start(base).status, 0, 'sin IA no hace falta correo');
   });

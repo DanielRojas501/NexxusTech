@@ -1,7 +1,7 @@
 import { config } from './config.js';
 
 export interface Mail {
-  kind: 'reset' | 'verify';
+  kind: 'reset' | 'verify' | 'tutor_request';
   to: string;
   subject: string;
   text: string;
@@ -74,5 +74,26 @@ export function sendVerificationEmail(to: string, verifyUrl: string): Promise<vo
     subject: 'Confirma tu correo de ApoyandoTec',
     text: `Confirma tu correo para usar Profe Bot.\n\nAbre este enlace (vence en 24 horas):\n${verifyUrl}\n\nSi no creaste una cuenta, ignora este mensaje.`,
     html: `<p>Confirma tu correo para usar Profe Bot.</p><p><a href="${safeUrl}">Confirmar mi correo</a> (vence en 24 horas).</p><p>Si no creaste una cuenta, ignora este mensaje.</p>`,
+  });
+}
+
+/** Aviso al asesor de una solicitud de asesoría (C-1, paso 4). El alumno aceptó compartir su correo. */
+export function sendTutorRequestEmail(
+  to: string,
+  request: { subject: string; date: string; hours: number; studentEmail: string; link: string },
+): Promise<void> {
+  const subject = escapeHtml(request.subject || 'una materia');
+  const student = escapeHtml(request.studentEmail);
+  return send({
+    kind: 'tutor_request',
+    to,
+    link: request.link,
+    subject: 'Tienes una solicitud de asesoría en ApoyandoTec',
+    text: `Un alumno te pidió una asesoría de ${request.subject || 'una materia'} para el ${request.date} (${request.hours} h).
+
+Escríbele para ponerse de acuerdo: ${request.studentEmail}
+
+Ve tus solicitudes en ${request.link}`,
+    html: `<p>Un alumno te pidió una asesoría de <strong>${subject}</strong> para el ${escapeHtml(request.date)} (${request.hours} h).</p><p>Escríbele para ponerse de acuerdo: <a href="mailto:${student}">${student}</a></p><p><a href="${escapeHtml(request.link)}">Ver mis solicitudes</a></p>`,
   });
 }

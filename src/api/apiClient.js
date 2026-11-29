@@ -139,7 +139,37 @@ const catedra = {
   moderate: (data) => request('/admin/moderation', { method: 'POST', body: data }),
 };
 
-export const api = { auth, entities, functions, catedra };
+/** "Me atoré" (Fase 3) y asesores por materia. */
+const stuck = {
+  /** Sube la foto (un Blob JPEG) tal cual, sin JSON. */
+  async upload(blob, { subjectId, professorId }) {
+    const token = getAccessToken();
+    const response = await fetch(`${API_BASE_URL}/functions/stuck${query({ subject_id: subjectId, professor_id: professorId })}`, {
+      method: 'POST',
+      headers: { 'Content-Type': blob.type || 'image/jpeg', ...(token && { Authorization: `Bearer ${token}` }) },
+      body: blob,
+    });
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      throw Object.assign(new Error(result?.error || 'No se pudo subir la foto.'), { status: response.status, code: result?.code });
+    }
+    return result;
+  },
+  rate: (conversationId, helpful) => request('/functions/rateHint', { method: 'POST', body: { conversation_id: conversationId, helpful } }),
+};
+
+const tutors = {
+  forSubject: (subjectId, professorId) => request(`/tutors${query({ subject_id: subjectId, professor_id: professorId })}`),
+  myCourses: () => request('/tutor/courses'),
+  saveCourse: (data) => request('/tutor/courses', { method: 'POST', body: data }),
+  removeCourse: (subjectId) => request(`/tutor/courses/${encodeURIComponent(subjectId)}`, { method: 'DELETE' }),
+  myRequests: () => request('/tutor/bookings'),
+  decline: (id) => request(`/tutor/bookings/${encodeURIComponent(id)}/decline`, { method: 'POST', body: {} }),
+};
+
+export const getPublicConfig = () => request('/config');
+
+export const api = { auth, entities, functions, catedra, stuck, tutors };
 
 export async function invokeBackendFunction(name, payload) {
   return functions.invoke(name, payload);

@@ -16,6 +16,7 @@ process.env.STRIPE_WEBHOOK_SECRET = 'whsec_test_secret';
 process.env.BOOKING_PAYMENTS_ENABLED = 'false';
 
 const { createApp } = await import('../app.js');
+const { db } = await import('../db.js');
 
 let baseUrl = '';
 let server: ReturnType<ReturnType<typeof createApp>['listen']>;
@@ -36,8 +37,11 @@ async function post(path: string, body: unknown, token?: string) {
 
 let counter = 0;
 async function register() {
-  const reply = await post('/api/auth/register', { email: `bp${++counter}@example.com`, password: 'Sup3rSecret!', accept_terms: true });
+  const email = `bp${++counter}@example.com`;
+  const reply = await post('/api/auth/register', { email, password: 'Sup3rSecret!', accept_terms: true });
   assert.equal(reply.status, 201);
+  // Con el cobro apagado, reservar es una solicitud y exige correo verificado (Fase 3).
+  await db.query('UPDATE users SET email_verified_at = now() WHERE email = $1', [email]);
   return reply.body.token as string;
 }
 

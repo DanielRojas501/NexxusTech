@@ -4,8 +4,11 @@ import { config } from './config.js';
 import {
   AI_CALL_COST_CENTS,
   DAILY_XP_CAP,
+  AI_PHOTO_COST_CENTS,
   FREE_DAILY_AI_CALLS,
+  FREE_DAILY_AI_PHOTOS,
   PREMIUM_DAILY_AI_CALLS,
+  PREMIUM_DAILY_AI_PHOTOS,
   MAX_HOURLY_RATE_MXN,
   MIN_HOURLY_RATE_MXN,
   levelFromXp,
@@ -59,6 +62,8 @@ export interface UserRecord {
   email_verified_at: string | null;
   ai_calls_today: number;
   ai_calls_date: string | null;
+  ai_photos_today: number;
+  ai_photos_date: string | null;
   created_date: string;
   updated_date: string;
 }
@@ -129,6 +134,8 @@ export function publicUser(user: UserRecord) {
     stripe_event_at: _eventAt,
     ai_calls_today: _aiCalls,
     ai_calls_date: _aiDate,
+    ai_photos_today: _aiPhotos,
+    ai_photos_date: _aiPhotosDate,
     ...safeUser
   } = user;
   return safeUser;
@@ -300,41 +307,61 @@ export type AiCallResult =
  * (igual que awardXp), así que la cuota se respeta entre peticiones simultáneas
  * y entre instancias. El tope global se cuenta en ai_usage_daily.
  */
-export function consumeAiCall(userId: string, today: string): Promise<AiCallResult> {
+export type AiKind = 'text' | 'photo';
+const AI_KINDS = {
+  text: { today: 'ai_calls_today', date: 'ai_calls_date', free: FREE_DAILY_AI_CALLS, premium: PREMIUM_DAILY_AI_CALLS, cost: AI_CALL_COST_CENTS },
+  photo: { today: 'ai_photos_today', date: 'ai_photos_date', free: FREE_DAILY_AI_PHOTOS, premium: PREMIUM_DAILY_AI_PHOTOS, cost: AI_PHOTO_COST_CENTS },
+} as const;
+
+export function consumeAiCall(userId: string, today: string, kind: AiKind = 'text'): Promise<AiCallResult> {
+  const k = AI_KINDS[kind];
   return db.tx(async (q) => {
     const user = await lockUser(q, userId);
     if (!user) return { ok: false, reason: 'no_user' };
     if (!user.email_verified_at) return { ok: false, reason: 'unverified' };
-    const limit = user.subscription_status === 'premium' ? PREMIUM_DAILY_AI_CALLS : FREE_DAILY_AI_CALLS;
-    const used = user.ai_calls_date === today ? user.ai_calls_today : 0;
+    const limit = user.subscription_status === 'premium' ? k.premium : k.free;
+    const used = user[k.date] === today ? user[k.today] : 0;
     if (used >= limit) return { ok: false, reason: 'quota' };
     // El UPSERT también bloquea la fila del día: el tope global no se rebasa con usuarios en paralelo.
     const [day] = await q(
       'INSERT INTO ai_usage_daily (day) VALUES ($1) ON CONFLICT (day) DO UPDATE SET day = EXCLUDED.day RETURNING cost_cents',
       [today],
     );
-    if (day.cost_cents + AI_CALL_COST_CENTS > config.ai.dailyBudgetCents) return { ok: false, reason: 'budget' };
-    await q('UPDATE ai_usage_daily SET calls = calls + 1, cost_cents = cost_cents + $2 WHERE day = $1', [
-      today,
-      AI_CALL_COST_CENTS,
-    ]);
-    await updateColumns(q, 'users', user.id, { ai_calls_today: used + 1, ai_calls_date: today });
+    if (day.cost_cents + k.cost > config.ai.dailyBudgetCents) return { ok: false, reason: 'budget' };
+    await q('UPDATE ai_usage_daily SET calls = calls + 1, cost_cents = cost_cents + $2 WHERE day = $1', [today, k.cost]);
+    await updateColumns(q, 'users', user.id, { [k.today]: used + 1, [k.date]: today });
     return { ok: true, remaining: limit - used - 1 };
   });
 }
 
 /** Devuelve la llamada reservada si el proveedor falló: una caída suya no le cuesta cuota al alumno. */
-export async function refundAiCall(userId: string, today: string): Promise<void> {
+export async function refundAiCall(
+  userId: string,
+  today: string,
+  kind: AiKind = 'text',
+  { budget = true }: { budget?: boolean } = {},
+): Promise<void> {
+  const k = AI_KINDS[kind];
   await db.tx(async (q) => {
     await q(
-      'UPDATE users SET ai_calls_today = greatest(ai_calls_today - 1, 0) WHERE id = $1 AND ai_calls_date = $2',
+      `UPDATE users SET ${k.today} = greatest(${k.today} - 1, 0) WHERE id = $1 AND ${k.date} = $2`,
       [userId, today],
     );
+    // budget: false cuando el costo real ya se registró (settleAiCost): lo que se cobró, cuenta.
+    if (!budget) return;
     await q(
       'UPDATE ai_usage_daily SET calls = greatest(calls - 1, 0), cost_cents = greatest(cost_cents - $2, 0) WHERE day = $1',
-      [today, AI_CALL_COST_CENTS],
+      [today, k.cost],
     );
   });
+}
+
+/** Cambia el costo estimado reservado por el real (del `usage` de la respuesta). */
+export async function settleAiCost(today: string, kind: AiKind, actualCents: number): Promise<void> {
+  await db.query('UPDATE ai_usage_daily SET cost_cents = greatest(cost_cents + $2, 0) WHERE day = $1', [
+    today,
+    actualCents - AI_KINDS[kind].cost,
+  ]);
 }
 
 // ---- Profe Bot: la conversación la guarda el servidor (A-4) ---------------
@@ -349,22 +376,50 @@ export async function openConversation(
   userId: string,
   conversationId: string | undefined,
   context: string,
-): Promise<{ id: string; history: ChatTurn[] }> {
+): Promise<{ id: string; history: ChatTurn[]; kind: 'text' | 'photo'; context: string }> {
   if (conversationId && UUID.test(conversationId)) {
-    const [own] = await db.query('SELECT id FROM ai_conversations WHERE id = $1 AND user_id = $2', [conversationId, userId]);
+    const [own] = await db.query('SELECT id, kind, context FROM ai_conversations WHERE id = $1 AND user_id = $2', [conversationId, userId]);
     if (own) {
       const rows = await db.query(
         'SELECT role, content FROM ai_messages WHERE conversation_id = $1 ORDER BY id DESC LIMIT $2',
         [own.id, HISTORY_MESSAGES],
       );
-      return { id: own.id, history: rows.reverse() as ChatTurn[] };
+      return { id: own.id, history: rows.reverse() as ChatTurn[], kind: own.kind, context: own.context };
     }
   }
   const [created] = await db.query('INSERT INTO ai_conversations (user_id, context) VALUES ($1, $2) RETURNING id', [
     userId,
     context,
   ]);
-  return { id: created.id, history: [] };
+  return { id: created.id, history: [], kind: 'text', context };
+}
+
+/** Conversación de "Me atoré": el contexto es la transcripción de la foto (la imagen no se guarda). */
+export async function createPhotoConversation(
+  userId: string,
+  input: { subjectId: string; professorId: string | null; transcript: string; hint: string },
+): Promise<string> {
+  return db.tx(async (q) => {
+    const [created] = await q(
+      `INSERT INTO ai_conversations (user_id, context, kind, subject_id, professor_id)
+       VALUES ($1, $2, 'photo', $3, $4) RETURNING id`,
+      [userId, input.transcript, input.subjectId, input.professorId],
+    );
+    await q(
+      "INSERT INTO ai_messages (conversation_id, role, content) VALUES ($1, 'user', $2), ($1, 'assistant', $3)",
+      [created.id, 'Subí la foto de mi ejercicio. ¿En qué paso me equivoqué?', input.hint],
+    );
+    return created.id;
+  });
+}
+
+/** 👍 / 👎 de una pista; solo sobre una conversación propia. */
+export async function rateConversation(userId: string, conversationId: string, helpful: boolean): Promise<boolean> {
+  if (!UUID.test(conversationId)) return false;
+  const rows = await db.query('UPDATE ai_conversations SET helpful = $3 WHERE id = $1 AND user_id = $2 RETURNING id', [
+    conversationId, userId, helpful,
+  ]);
+  return rows.length > 0;
 }
 
 export async function appendConversation(conversationId: string, question: string, reply: string): Promise<void> {
@@ -628,6 +683,109 @@ export function moderate(adminId: string, input: ModerationInput): Promise<boole
   });
 }
 
+// ---- Asesores por materia y profe (Fase 3) ---------------------------------
+/** Columnas públicas de un asesor: nunca su usuario ni su correo. */
+const TUTOR_PUBLIC = `t.id, t.full_name, t.bio, t.credential, t.subjects_offered, t.hourly_rate, t.photo_url,
+  t.verified, t.sponsored, t.total_sessions, t.rating`;
+
+/**
+ * Asesores para una materia, primero quien la llevó con ese profe, luego quien la llevó con otro.
+ * `match`: 'professor' | 'subject'.
+ */
+export function listTutorsFor(subjectId: string, professorId: string | null): Promise<Row[]> {
+  return db.query(
+    `SELECT ${TUTOR_PUBLIC}, c.term_taken, c.grade, c.verified AS course_verified, p.full_name AS professor_name,
+       CASE WHEN $2::uuid IS NOT NULL AND c.professor_id = $2::uuid THEN 'professor'
+            WHEN c.tutor_id IS NOT NULL THEN 'subject' END AS match
+     FROM tutor_profiles t
+     LEFT JOIN tutor_courses c ON c.tutor_id = t.id AND c.subject_id = $1
+     LEFT JOIN professors p ON p.id = c.professor_id AND p.status = 'approved'
+     WHERE c.tutor_id IS NOT NULL OR $1 = ANY(t.subjects_offered)
+     ORDER BY (c.professor_id IS NOT DISTINCT FROM $2::uuid AND $2::uuid IS NOT NULL) DESC,
+              (c.tutor_id IS NOT NULL) DESC, c.verified DESC NULLS LAST, t.total_sessions DESC
+     LIMIT 50`,
+    [subjectId, professorId],
+  );
+}
+
+async function ownTutorProfile(q: Query, userId: string) {
+  const [profile] = await q('SELECT id FROM tutor_profiles WHERE created_by_id = $1', [userId]);
+  if (!profile) throw httpError(403, 'Primero crea tu perfil de asesor.');
+  return profile.id as string;
+}
+
+export async function listMyTutorCourses(userId: string): Promise<Row[]> {
+  return db.query(
+    `SELECT c.subject_id, c.professor_id, p.full_name AS professor_name, c.term_taken, c.grade, c.verified
+     FROM tutor_courses c JOIN tutor_profiles t ON t.id = c.tutor_id
+     LEFT JOIN professors p ON p.id = c.professor_id
+     WHERE t.created_by_id = $1 ORDER BY c.subject_id`,
+    [userId],
+  );
+}
+
+export function saveTutorCourse(
+  userId: string,
+  input: { subject_id: string; professor_id: string | null; term_taken: string | null; grade: number | null },
+): Promise<void> {
+  return db.tx(async (q) => {
+    const tutorId = await ownTutorProfile(q, userId);
+    if (input.professor_id) {
+      const [prof] = await q("SELECT id FROM professors WHERE id = $1 AND status = 'approved'", [input.professor_id]);
+      if (!prof) throw httpError(404, 'Ese profe no está en la lista.');
+    }
+    // Cambiar los datos de una materia quita la verificación: el admin la revisa de nuevo (Fase 5).
+    await q(
+      `INSERT INTO tutor_courses (tutor_id, subject_id, professor_id, term_taken, grade) VALUES ($1, $2, $3, $4, $5)
+       ON CONFLICT (tutor_id, subject_id) DO UPDATE SET professor_id = EXCLUDED.professor_id,
+         term_taken = EXCLUDED.term_taken, grade = EXCLUDED.grade, verified = false`,
+      [tutorId, input.subject_id, input.professor_id, input.term_taken, input.grade],
+    );
+  });
+}
+
+export function removeTutorCourse(userId: string, subjectId: string): Promise<void> {
+  return db.tx(async (q) => {
+    const tutorId = await ownTutorProfile(q, userId);
+    await q('DELETE FROM tutor_courses WHERE tutor_id = $1 AND subject_id = $2', [tutorId, subjectId]);
+  });
+}
+
+/**
+ * Solicitudes y reservas que recibe el asesor (C-1, paso 3). Incluye el correo del alumno solo en
+ * las que el alumno le mandó, para que se pongan de acuerdo.
+ */
+export async function listTutorBookings(userId: string): Promise<Row[]> {
+  return db.query(
+    `SELECT b.id, b.subject, b.date, b.hours, b.total_amount, b.status, b.created_date, u.email AS student_email
+     FROM bookings b JOIN tutor_profiles t ON t.id = b.tutor_id JOIN users u ON u.id = b.created_by_id
+     WHERE t.created_by_id = $1 AND b.status IN ('requested', 'confirmed')
+     ORDER BY b.date, b.created_date LIMIT 200`,
+    [userId],
+  );
+}
+
+export async function declineTutorBooking(userId: string, bookingId: string): Promise<boolean> {
+  if (!UUID.test(bookingId)) return false;
+  const rows = await db.query(
+    `UPDATE bookings b SET status = 'declined', updated_date = now() FROM tutor_profiles t
+     WHERE b.id = $1 AND b.tutor_id = t.id AND t.created_by_id = $2 AND b.status = 'requested' RETURNING b.id`,
+    [bookingId, userId],
+  );
+  return rows.length > 0;
+}
+
+/** Correo del asesor de una reserva, para avisarle (C-1, paso 4). */
+export async function tutorContactFor(bookingId: string): Promise<{ email: string; student_email: string } | null> {
+  const [row] = await db.query(
+    `SELECT tu.email, su.email AS student_email FROM bookings b
+     JOIN tutor_profiles t ON t.id = b.tutor_id JOIN users tu ON tu.id = t.created_by_id
+     JOIN users su ON su.id = b.created_by_id WHERE b.id = $1`,
+    [bookingId],
+  );
+  return (row as { email: string; student_email: string } | undefined) ?? null;
+}
+
 // ---- "Mi parcial": materia + profe que lleva cada quien este semestre --------
 /** Materias del usuario en `term`, con el formato aprobado más reciente de su profe (si existe). */
 export async function listMyCourses(userId: string, term: string): Promise<Row[]> {
@@ -811,7 +969,7 @@ export function createDiagnosticResult(userId: string, data: Record<string, unkn
 /** Reserva: el precio, la comisión y el estado los calcula el servidor. */
 export function createBooking(
   userId: string,
-  input: { tutor_id: string; subject?: string; date: string; hours: number },
+  input: { tutor_id: string; subject?: string; date: string; hours: number; conversation_id?: string },
 ): Promise<RecordData> {
   return db.tx(async (q) => {
     // El bloqueo del alumno serializa sus reservas: el tope de pendientes no se puede rebasar en paralelo.
@@ -824,7 +982,9 @@ export function createBooking(
 
     const offered: string[] = Array.isArray(tutor.subjects_offered) ? tutor.subjects_offered : [];
     const subject = input.subject || offered[0] || '';
-    if (offered.length && !offered.includes(subject)) throw httpError(400, 'El asesor no ofrece esa materia.');
+    // Vale una materia de sus etiquetas o una que declaró haber llevado (tutor_courses, Fase 3).
+    const [tookIt] = await q('SELECT 1 FROM tutor_courses WHERE tutor_id = $1 AND subject_id = $2', [tutor.id, subject]);
+    if (offered.length && !offered.includes(subject) && !tookIt) throw httpError(400, 'El asesor no ofrece esa materia.');
 
     const rate = Number(tutor.hourly_rate);
     if (!Number.isFinite(rate) || rate < MIN_HOURLY_RATE_MXN || rate > MAX_HOURLY_RATE_MXN) {
@@ -837,10 +997,27 @@ export function createBooking(
       throw httpError(400, 'La fecha debe estar dentro del próximo año y no puede estar en el pasado.');
     }
     const [{ pending }] = await q(
-      "SELECT count(*)::int AS pending FROM bookings WHERE created_by_id = $1 AND status IN ('pending', 'awaiting_payment')",
+      "SELECT count(*)::int AS pending FROM bookings WHERE created_by_id = $1 AND status IN ('requested', 'pending', 'awaiting_payment')",
       [userId],
     );
     if (pending >= 10) throw httpError(429, 'Tienes demasiadas reservas pendientes. Págalas o elimínalas primero.');
+
+    // La pista de la que viene la solicitud (debe ser del mismo alumno); queda marcada como escalada.
+    let conversationId: string | null = null;
+    if (input.conversation_id) {
+      const [conv] = UUID.test(input.conversation_id)
+        ? await q('UPDATE ai_conversations SET escalated_at = now() WHERE id = $1 AND user_id = $2 RETURNING id', [input.conversation_id, userId])
+        : [];
+      conversationId = conv?.id ?? null;
+    }
+
+    if (!config.bookingPaymentsEnabled) {
+      // Una solicitud manda un correo al asesor con el del alumno: exige correo verificado y una sola abierta por asesor.
+      const [me] = await q('SELECT email_verified_at FROM users WHERE id = $1', [userId]);
+      if (!me.email_verified_at) throw httpError(403, 'Confirma tu correo para pedir una asesoría.');
+      const [open] = await q("SELECT 1 FROM bookings WHERE created_by_id = $1 AND tutor_id = $2 AND status = 'requested'", [userId, tutor.id]);
+      if (open) throw httpError(409, 'Ya le enviaste una solicitud a este asesor. Espera su respuesta.');
+    }
 
     const price = priceBooking(rate, input.hours);
     return insertRecord(q, 'Booking', userId, {
@@ -851,7 +1028,9 @@ export function createBooking(
       hours: input.hours,
       total_amount: price.totalAmount,
       platform_commission: price.platformCommission,
-      status: 'pending',
+      // Sin cobro en la plataforma (Fase 3), la reserva es una solicitud: el asesor la recibe por correo.
+      status: config.bookingPaymentsEnabled ? 'pending' : 'requested',
+      conversation_id: conversationId,
     });
   });
 }
@@ -859,7 +1038,7 @@ export function createBooking(
 const PROTECTED_FIELDS = new Set([
   'id', 'created_by_id', 'created_by', 'created_by_name', 'created_date', 'updated_date',
   'status', 'stripe_session_id', 'checkout_expires_at', 'verified', 'sponsored', 'rating', 'total_sessions',
-  'total_amount', 'platform_commission', 'tutor_id', 'tutor_name',
+  'total_amount', 'platform_commission', 'tutor_id', 'tutor_name', 'conversation_id',
 ]);
 
 async function lockOwned(q: Query, table: string, id: string, userId: string) {
@@ -878,7 +1057,7 @@ export function updateRecord(
   return db.tx(async (q) => {
     const record = await lockOwned(q, table, id, userId);
     if (!record) return null;
-    if (entity === 'Booking' && record.status !== 'pending') {
+    if (entity === 'Booking' && !['pending', 'requested'].includes(record.status)) {
       throw httpError(409, record.status === 'awaiting_payment'
         ? 'Hay un pago en curso para esta reserva; espera a que termine o venza.'
         : 'Solo puedes modificar reservas pendientes.');
@@ -963,7 +1142,7 @@ export function removeRecord(entity: string, id: string, userId: string): Promis
     const record = await lockOwned(q, table, id, userId);
     if (!record) return false;
     // Una reserva pagada es un registro contable: no se puede borrar.
-    if (entity === 'Booking' && record.status !== 'pending') {
+    if (entity === 'Booking' && !['pending', 'requested', 'declined'].includes(record.status)) {
       throw httpError(409, record.status === 'awaiting_payment'
         ? 'Hay un pago en curso para esta reserva; espera a que termine o venza.'
         : 'Solo puedes eliminar reservas pendientes.');
@@ -975,8 +1154,8 @@ export function removeRecord(entity: string, id: string, userId: string): Promis
         [id],
       );
       if (active > 0) throw httpError(409, 'Tienes asesorías pagadas o en pago; no puedes borrar tu perfil todavía.');
-      // Las solicitudes sin pagar no tienen dinero de por medio: se van con el perfil (la FK es RESTRICT).
-      await q("DELETE FROM bookings WHERE tutor_id = $1 AND status = 'pending'", [id]);
+      // Lo que no tiene dinero de por medio (solicitudes, rechazadas, sin pagar) se va con el perfil (la FK es RESTRICT).
+      await q("DELETE FROM bookings WHERE tutor_id = $1 AND status IN ('pending', 'requested', 'declined')", [id]);
     }
     await q(`DELETE FROM ${table} WHERE id = $1`, [id]);
     if (entity === 'TutorProfile') await updateColumns(q, 'users', userId, { is_tutor: false });
