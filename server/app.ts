@@ -363,13 +363,13 @@ export function createApp() {
     const limit = Math.min(Math.max(Number(req.query.limit) || 100, 1), 500);
     const skip = Math.max(Number(req.query.skip) || 0, 0);
     const records = await listEntities(entity, req.userId ?? null, query as Record<string, unknown>, sort, limit, skip);
-    return res.json(records.map(toClientRecord));
+    return res.json(records.map((record) => toClientRecord(record, entity)));
   });
 
   app.get('/api/entities/:entity/:id', async (req, res) => {
     const entity = entityParam(req);
     const record = await getEntity(entity, String(req.params.id), req.userId ?? null);
-    return record ? res.json(toClientRecord(record)) : res.status(404).json({ error: 'Record not found.' });
+    return record ? res.json(toClientRecord(record, entity)) : res.status(404).json({ error: 'Record not found.' });
   });
 
   app.post('/api/entities/:entity', requireAuth, limits.writes, async (req, res) => {
@@ -387,14 +387,14 @@ export function createApp() {
     } else {
       record = await createRecord(entity, userId, data);
     }
-    return res.status(201).json(toClientRecord(record));
+    return res.status(201).json(toClientRecord(record, entity));
   });
 
   app.patch('/api/entities/:entity/:id', requireAuth, limits.writes, async (req, res) => {
     const entity = entityParam(req);
     const data = parseBody(entityRules[entity].update, requestData(req)) as Record<string, unknown>;
     const record = await updateRecord(entity, String(req.params.id), req.userId!, data);
-    return record ? res.json(toClientRecord(record)) : res.status(404).json({ error: 'Record not found.' });
+    return record ? res.json(toClientRecord(record, entity)) : res.status(404).json({ error: 'Record not found.' });
   });
 
   app.delete('/api/entities/:entity/:id', requireAuth, limits.writes, async (req, res) => {
@@ -409,6 +409,9 @@ export function createApp() {
   // ===========================================================================
   app.post('/api/functions/createCheckoutSession', requireAuth, limits.checkout, asyncRoute(async (req, res) => {
     const body = parseBody(checkoutSchema, requestData(req));
+    if (body.kind === 'booking' && !config.bookingPaymentsEnabled) {
+      return res.status(503).json({ error: 'El pago de asesorías no está disponible por ahora.' });
+    }
     const stripe = getStripe();
     if (!stripe) return res.status(503).json({ error: 'Los pagos no están configurados.' });
     const user = (await findUserById(req.userId!))!;

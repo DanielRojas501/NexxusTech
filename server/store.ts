@@ -138,9 +138,10 @@ export const findUserByStripeCustomer = (customerId: string) =>
 
 export async function createUser(email: string, passwordHash: string): Promise<UserRecord> {
   const user = await firstUser(
-    `INSERT INTO users (email, password_hash, full_name) VALUES ($1, $2, $3)
+    // full_name vacío: la parte local del correo suele ser la matrícula y no debe publicarse.
+    `INSERT INTO users (email, password_hash, full_name) VALUES ($1, $2, '')
      ON CONFLICT (email) DO NOTHING RETURNING *`,
-    [email, passwordHash, email.split('@')[0]],
+    [email, passwordHash],
   );
   if (!user) throw httpError(409, 'Ya existe una cuenta con ese correo.');
   return user;
@@ -276,10 +277,16 @@ export async function consumePasswordResetToken(token: string): Promise<UserReco
 // ---------------------------------------------------------------------------
 // Entidades genéricas
 // ---------------------------------------------------------------------------
-/** Columnas vacías (NULL) se omiten, como en el JSON anterior; el correo del autor ni se guarda. */
-export function toClientRecord(record: RecordData) {
-  const { created_by: _email, ...rest } = record;
-  return Object.fromEntries(Object.entries(rest).filter(([, value]) => value !== null));
+/** Columnas de autoría que nunca salen en las entidades de lectura pública. */
+const AUTHOR_FIELDS = new Set(['created_by', 'created_by_id', 'created_by_name']);
+
+/**
+ * Columnas vacías (NULL) se omiten, como en el JSON anterior; el correo del autor ni se guarda.
+ * En las entidades públicas (Cátedra, Asesores) tampoco sale quién es el autor.
+ */
+export function toClientRecord(record: RecordData, entity: string) {
+  const hidden = publicReadEntities.has(entity) ? AUTHOR_FIELDS : new Set(['created_by']);
+  return Object.fromEntries(Object.entries(record).filter(([key, value]) => value !== null && !hidden.has(key)));
 }
 
 const BLOCKED_FILTER_KEYS = new Set(['created_by', '__proto__', 'constructor', 'prototype']);
@@ -297,11 +304,16 @@ export async function listEntities(
   const table = tableOf(entity);
   const filters = Object.entries(query);
   for (const [key, value] of filters) {
-    if (BLOCKED_FILTER_KEYS.has(key) || !['string', 'number', 'boolean'].includes(typeof value)) {
+    if (
+      BLOCKED_FILTER_KEYS.has(key) ||
+      (publicReadEntities.has(entity) && AUTHOR_FIELDS.has(key)) ||
+      !['string', 'number', 'boolean'].includes(typeof value)
+    ) {
       throw httpError(400, 'Filtro de consulta no permitido.');
     }
   }
-  if (sort && (!SORT_FIELD.test(sort) || sort.replace(/^-/, '') === 'created_by')) {
+  const sortField = sort?.replace(/^-/, '') ?? '';
+  if (sort && (!SORT_FIELD.test(sort) || sortField === 'created_by' || (publicReadEntities.has(entity) && AUTHOR_FIELDS.has(sortField)))) {
     throw httpError(400, 'Orden no permitido.');
   }
 
@@ -355,7 +367,7 @@ async function insertRecord(q: Query, entity: string, userId: string | null, dat
   const owner = userId ? (await q('SELECT full_name FROM users WHERE id = $1', [userId]))[0] : undefined;
   const fields: Record<string, unknown> = {
     ...data,
-    ...(userId ? { created_by_id: userId, created_by_name: owner?.full_name ?? null } : {}),
+    ...(userId ? { created_by_id: userId, created_by_name: owner?.full_name || null } : {}),
   };
   const keys = Object.keys(fields).filter((key) => columnType(table, key) && fields[key] !== undefined);
   const [record] = await q(

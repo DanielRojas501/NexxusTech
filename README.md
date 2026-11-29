@@ -115,6 +115,7 @@ El servidor Express sirve el frontend compilado y la API en el **mismo dominio**
    | `DATABASE_URL` | ✅ | En Railway: `${{Postgres.DATABASE_URL}}` (referencia al servicio). |
    | `TRUST_PROXY` | — | `1` por defecto en producción (necesario para el rate limit detrás del proxy). |
    | `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `STRIPE_PRICE_MONTHLY`, `STRIPE_PRICE_ANNUAL` | si usas pagos | Con Stripe activo en producción, las tres últimas son obligatorias. |
+   | `BOOKING_PAYMENTS_ENABLED` | — | `false` por defecto en producción: el checkout de asesorías responde 503 hasta activarlo con `true`. |
    | `RESEND_API_KEY`, `MAIL_FROM` | para restablecer contraseña | Sin proveedor, `/forgot-password` responde 503. |
    | `AI_API_KEY`, `AI_API_URL`, `AI_MODEL` | — | Sin llave, Profe Bot responde en modo simulado. |
 3. Build y arranque: `npm ci && npm run build` → `npm start` (`NODE_ENV=production` ya está en el script; cualquier valor distinto de `development`/`test` se trata como producción).

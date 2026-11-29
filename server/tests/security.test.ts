@@ -347,6 +347,41 @@ describe('6. CORS y errores', () => {
     assert.equal(list.headers.get('x-powered-by'), null);
   });
 
+  it('Cátedra y Asesores no revelan quién es el autor ni permiten buscar por él', async () => {
+    const author = await register('anon');
+    const me = await call('GET', '/api/auth/me', { token: author.token });
+    assert.equal(me.body.full_name, '', 'la parte local del correo (matrícula) no se usa como nombre');
+    const insight = await call('POST', '/api/entities/ProfInsight', {
+      token: author.token, body: { subject_id: 'calculo', kind: 'tip', title: 'Anon', body: 'Contenido' },
+    });
+    assert.equal(insight.status, 201);
+    const tutor = await call('POST', '/api/entities/TutorProfile', {
+      token: author.token, body: { full_name: 'Ing. Anónimo', subjects_offered: ['calculo'], hourly_rate: 200 },
+    });
+    assert.equal(tutor.status, 201);
+
+    for (const entity of ['ProfInsight', 'TutorProfile']) {
+      const anonymous = await call('GET', `/api/entities/${entity}?limit=500`);
+      const logged = await call('GET', `/api/entities/${entity}?limit=500`, { token: author.token });
+      const single = await call('GET', `/api/entities/${entity}/${entity === 'ProfInsight' ? insight.body.id : tutor.body.id}`);
+      for (const item of [...anonymous.body, ...logged.body, single.body]) {
+        assert.ok(!('created_by_id' in item) && !('created_by_name' in item), `${entity} expone al autor`);
+        assert.ok(!JSON.stringify(item).includes(author.id));
+      }
+      const byAuthor = await call('GET', `/api/entities/${entity}?query=${encodeURIComponent(JSON.stringify({ created_by_id: author.id }))}`);
+      assert.equal(byAuthor.status, 400, `${entity} permite filtrar por autor`);
+      const sorted = await call('GET', `/api/entities/${entity}?sort=-created_by_name`);
+      assert.equal(sorted.status, 400, `${entity} permite ordenar por autor`);
+    }
+    assert.ok(!('created_by_id' in insight.body) && !('created_by_id' in tutor.body));
+
+    // Las entidades privadas siguen funcionando por dueño.
+    await call('POST', '/api/entities/SubjectEvalConfig', { token: author.token, body: { subject_id: 'calculo', mode: 'examen' } });
+    const own = await call('GET', '/api/entities/SubjectEvalConfig', { token: author.token });
+    assert.equal(own.body.length, 1);
+    assert.equal(own.body[0].created_by_id, author.id);
+  });
+
   it('GuestFeedback no es accesible por el CRUD genérico', async () => {
     const { token } = await register();
     assert.equal((await call('POST', '/api/entities/GuestFeedback', { token, body: { rating: 5, comment: 'hola' } })).status, 404);

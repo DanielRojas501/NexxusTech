@@ -34,6 +34,7 @@ const envSchema = z.object({
   STRIPE_WEBHOOK_SECRET: optional(z.string()),
   STRIPE_PRICE_MONTHLY: optional(z.string()),
   STRIPE_PRICE_ANNUAL: optional(z.string()),
+  BOOKING_PAYMENTS_ENABLED: optional(z.enum(['true', 'false'])),
   RESEND_API_KEY: optional(z.string()),
   MAIL_FROM: optional(z.string()),
   AI_API_URL: optional(z.string().url()),
@@ -157,6 +158,8 @@ function buildConfig() {
       priceMonthly: env.STRIPE_PRICE_MONTHLY,
       priceAnnual: env.STRIPE_PRICE_ANNUAL,
     },
+    // Cobro de asesorías: apagado por defecto en producción hasta que exista el pago al asesor (Stripe Connect).
+    bookingPaymentsEnabled: env.BOOKING_PAYMENTS_ENABLED ? env.BOOKING_PAYMENTS_ENABLED === 'true' : !isProduction,
     mail: { apiKey: env.RESEND_API_KEY, from: env.MAIL_FROM },
     ai: { url: env.AI_API_URL ?? 'https://api.openai.com/v1/chat/completions', key: env.AI_API_KEY, model: env.AI_MODEL ?? 'gpt-4o-mini' },
   });
