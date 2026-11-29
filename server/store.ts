@@ -4,7 +4,6 @@ import { config } from './config.js';
 import {
   AI_CALL_COST_CENTS,
   DAILY_XP_CAP,
-  FREE_DAILY_3D_CREDITS,
   FREE_DAILY_AI_CALLS,
   PREMIUM_DAILY_AI_CALLS,
   MAX_HOURLY_RATE_MXN,
@@ -46,8 +45,8 @@ export interface UserRecord {
   daily_challenge_date: string | null;
   diagnostics_completed: boolean;
   diagnostic_result: unknown;
-  daily_3d_credits: number;
-  daily_reset_date: string | null;
+  terms_accepted_at: string | null;
+  terms_version: string | null;
   /** Contadores internos de reglas de negocio (no editables por el cliente). */
   xp_today: number;
   xp_today_date: string | null;
@@ -145,12 +144,14 @@ export const findUserById = async (id: string) =>
 export const findUserByStripeCustomer = (customerId: string) =>
   firstUser('SELECT * FROM users WHERE stripe_customer_id = $1', [customerId]);
 
-export async function createUser(email: string, passwordHash: string): Promise<UserRecord> {
+/** `termsVersion`: versión del aviso y los términos que la persona aceptó al registrarse. */
+export async function createUser(email: string, passwordHash: string, termsVersion: string): Promise<UserRecord> {
   const user = await firstUser(
     // full_name vacío: la parte local del correo suele ser la matrícula y no debe publicarse.
-    `INSERT INTO users (email, password_hash, full_name) VALUES ($1, $2, '')
+    `INSERT INTO users (email, password_hash, full_name, terms_accepted_at, terms_version)
+     VALUES ($1, $2, '', now(), $3)
      ON CONFLICT (email) DO NOTHING RETURNING *`,
-    [email, passwordHash],
+    [email, passwordHash, termsVersion],
   );
   if (!user) throw httpError(409, 'Ya existe una cuenta con ese correo.');
   return user;
@@ -171,7 +172,7 @@ export async function updatePasswordHash(userId: string, passwordHash: string): 
   if (!user) throw new Error('User not found');
 }
 
-// ---- Reglas de negocio que el servidor posee (XP, racha, créditos 3D) ------
+// ---- Reglas de negocio que el servidor posee (XP y racha) ------------------
 /**
  * Otorga XP y registra el día de estudio en la racha. Es el único lugar donde se
  * mueve la racha: abrir la app no cuenta, resolver algo sí (aunque ya se llegó al tope de XP).
@@ -205,23 +206,6 @@ export function awardXp(
       ...(once === 'daily' && { daily_challenge_date: today }),
     });
     return { xp_points: saved.xp_points, level: saved.level, awarded, streak_days: saved.streak_days };
-  });
-}
-
-export function consume3DCredit(
-  userId: string,
-  today: string,
-): Promise<{ allowed: boolean; used: number; remaining: number; premium: boolean } | null> {
-  return db.tx(async (q) => {
-    const user = await lockUser(q, userId);
-    if (!user) return null;
-    if (user.subscription_status === 'premium') {
-      return { allowed: true, used: 0, remaining: FREE_DAILY_3D_CREDITS, premium: true };
-    }
-    const used = user.daily_reset_date === today ? user.daily_3d_credits : 0;
-    if (used >= FREE_DAILY_3D_CREDITS) return { allowed: false, used, remaining: 0, premium: false };
-    await updateColumns(q, 'users', user.id, { daily_3d_credits: used + 1, daily_reset_date: today });
-    return { allowed: true, used: used + 1, remaining: FREE_DAILY_3D_CREDITS - used - 1, premium: false };
   });
 }
 
@@ -314,7 +298,7 @@ export type AiCallResult =
 
 /**
  * Reserva una llamada a la IA ANTES de llamar al proveedor. Bloquea la fila del usuario
- * (igual que consume3DCredit), así que la cuota se respeta entre peticiones simultáneas
+ * (igual que awardXp), así que la cuota se respeta entre peticiones simultáneas
  * y entre instancias. El tope global se cuenta en ai_usage_daily.
  */
 export function consumeAiCall(userId: string, today: string): Promise<AiCallResult> {

@@ -36,7 +36,7 @@ async function post(path: string, body: unknown, token?: string) {
 
 let counter = 0;
 async function register() {
-  const reply = await post('/api/auth/register', { email: `bp${++counter}@example.com`, password: 'Sup3rSecret!' });
+  const reply = await post('/api/auth/register', { email: `bp${++counter}@example.com`, password: 'Sup3rSecret!', accept_terms: true });
   assert.equal(reply.status, 201);
   return reply.body.token as string;
 }

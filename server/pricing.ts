@@ -26,7 +26,6 @@ export function priceBooking(hourlyRateMxn: number, hours: number): BookingPrice
 /** Reglas de progresión (XP) controladas por el servidor. */
 export const LEVEL_STEP = 100;
 export const DAILY_XP_CAP = 600;
-export const FREE_DAILY_3D_CREDITS = 3;
 export const levelFromXp = (xp: number) => Math.floor(xp / LEVEL_STEP) + 1;
 
 /** Recompensas de XP por tipo de acción (el cliente solo declara el tipo, nunca la cantidad). */

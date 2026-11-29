@@ -77,7 +77,7 @@ async function call(method: string, path: string, options: { token?: string; bod
 let counter = 0;
 async function register() {
   const email = `bot${++counter}@example.com`;
-  const reply = await call('POST', '/api/auth/register', { body: { email, password: 'Sup3rSecret!' } });
+  const reply = await call('POST', '/api/auth/register', { body: { email, password: 'Sup3rSecret!', accept_terms: true } });
   assert.equal(reply.status, 201);
   await new Promise((resolve) => setImmediate(resolve)); // el correo sale en segundo plano
   return { email, token: reply.body.token as string, id: reply.body.user.id as string };

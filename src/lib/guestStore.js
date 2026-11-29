@@ -44,7 +44,7 @@ export const startDemoSession = () => {
   write(PROFILE_KEY, {
     ...DEFAULT_PROFILE,
     full_name: 'Estudiante Demo',
-    email: 'demo@saltillo.tecnm.mx',
+    email: 'demo@example.com',
     xp_points: 340,
     level: levelFromXp(340),
     streak_days: 6,

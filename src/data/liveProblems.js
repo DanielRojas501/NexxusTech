@@ -1,9 +1,11 @@
+import { LAUNCH_SUBJECT_IDS } from './subjects';
+
 const TWO_PI = 2 * Math.PI;
 const near = (a, b) => Math.abs(a - b) <= Math.max(Math.abs(b) * 0.02, 0.02);
 const sg = (b) => `${b >= 0 ? '+' : '−'} ${Math.abs(b)}`;
 const w0 = (p) => (TWO_PI * p.rpm) / 60;
 
-export const LIVE_PROBLEMS = [
+const ALL_PROBLEMS = [
   {
     id: 'helice', subject: 'fisica-dinamica', title: 'Hélice con aceleración angular', sim: 'rotation',
     params: [
@@ -91,3 +93,5 @@ export const LIVE_PROBLEMS = [
     }),
   },
 ];
+
+export const LIVE_PROBLEMS = ALL_PROBLEMS.filter((p) => LAUNCH_SUBJECT_IDS.includes(p.subject));

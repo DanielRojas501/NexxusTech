@@ -8,6 +8,7 @@ import StreakButton from '@/components/streak/StreakButton';
 import FeedbackFAB from '@/components/feedback/FeedbackFAB';
 import StylePanel from '@/components/settings/StylePanel';
 import CheckoutSuccess from '@/components/monetization/CheckoutSuccess';
+import PublicFooter from '@/components/PublicFooter';
 
 const LINKS = [
   { to: '/', label: 'Materias', icon: LayoutGrid, end: true },
@@ -71,7 +72,7 @@ export default function AppLayout() {
             <button
               onClick={() => setStyleOpen(true)}
               className="p-2 rounded-lg text-guinda-100/85 hover:text-white hover:bg-white/10 transition-colors dark:text-muted-foreground dark:hover:text-foreground dark:hover:bg-secondary"
-              title="MI ESTILO ITS · Personalización de interfaz"
+              title="Mi estilo · Personalización de interfaz"
             >
               <Palette className="w-4 h-4" />
             </button>
@@ -98,6 +99,7 @@ export default function AppLayout() {
       <main className="max-w-7xl mx-auto px-4 sm:px-6 py-8 sm:py-10">
         <Outlet />
       </main>
+      <PublicFooter />
       <FeedbackFAB />
     </div>
   );

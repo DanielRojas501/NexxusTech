@@ -56,9 +56,9 @@ export default function ApplyTutorDialog({ open, onClose, onCreated }) {
     <Dialog open={open} onOpenChange={(v) => (!v ? onClose() : null)}>
       <DialogContent className="max-w-md space-y-4 max-h-[85vh] overflow-y-auto">
         <DialogHeader>
-          <DialogTitle className="flex items-center gap-2"><GraduationCap className="w-5 h-5 text-dorado-300" /> Postúlate como Asesor Oficial</DialogTitle>
+          <DialogTitle className="flex items-center gap-2"><GraduationCap className="w-5 h-5 text-dorado-300" /> Postúlate como asesor</DialogTitle>
           <DialogDescription>
-            Ingenieros, egresados y estudiantes avanzados: tu perfil entrará al directorio con comisión del 85% para ti.
+            Si ya pasaste la materia, tu perfil entra al directorio. Recibes el 85 % de cada sesión; la plataforma retiene el 15 %.
           </DialogDescription>
         </DialogHeader>
         <div className="space-y-1.5">

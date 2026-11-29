@@ -39,7 +39,7 @@ export default function TutorCard({ tutor, onBook }) {
       <div className="mt-auto flex items-center justify-between gap-3 pt-1">
         <div className="text-xs font-mono text-muted-foreground flex flex-col gap-0.5">
           <span className="text-base font-semibold text-foreground">${tutor.hourly_rate}<span className="text-xs font-normal">/h</span></span>
-          <span className="inline-flex items-center gap-1"><Star className="w-3 h-3 text-dorado-300" />{Number(tutor.rating || 5).toFixed(1)} · {tutor.total_sessions || 0} <Clock className="w-3 h-3" /> sesiones</span>
+          <span className="inline-flex items-center gap-1"><Star className="w-3 h-3 text-dorado-300" />{tutor.total_sessions ? `${Number(tutor.rating).toFixed(1)} · ${tutor.total_sessions}` : 'Nuevo'} {tutor.total_sessions ? <><Clock className="w-3 h-3" /> sesiones</> : null}</span>
         </div>
         <Button size="sm" onClick={() => onBook(tutor)}>
           <CalendarPlus className="w-3.5 h-3.5 mr-1.5" /> Agendar

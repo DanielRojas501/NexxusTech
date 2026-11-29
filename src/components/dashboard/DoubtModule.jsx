@@ -1,5 +1,5 @@
 import { Link } from 'react-router-dom';
-import { Timer, HelpCircle, Box, BookMarked, ArrowRight } from 'lucide-react';
+import { Timer, HelpCircle, Box, ArrowRight } from 'lucide-react';
 
 const COLORS = {
   amber: 'bg-amber-400/10 text-amber-300 ring-amber-400/30',
@@ -9,10 +9,9 @@ const COLORS = {
 };
 
 const ACTIONS = [
-  { to: '/examen', icon: Timer, color: 'amber', title: 'Tengo examen mañana', desc: 'Entra al simulador cronometrado y practica reactivos por área.' },
+  { to: '/examen', icon: Timer, color: 'amber', title: 'Tengo examen mañana', desc: 'Simulacro cronometrado de tu materia, con valores nuevos en cada intento.' },
   { to: '/tutor', icon: HelpCircle, color: 'primary', title: 'No entendí una tarea', desc: 'Profe Bot te guía con preguntas socráticas hasta que la resuelvas.' },
-  { to: '/laboratorio', icon: Box, color: 'cyan', title: 'Quiero simular un componente 3D', desc: 'Motores, engranes, armaduras y más, en tiempo real.' },
-  { to: '/formulario', icon: BookMarked, color: 'emerald', title: 'Necesito un formulario', desc: 'Índice libre de fórmulas por grupo, siempre a un clic.' },
+  { to: '/laboratorio', icon: Box, color: 'cyan', title: 'Quiero verlo en movimiento', desc: 'Rotación y osciladores en tiempo real: mueve los parámetros y observa.' },
 ];
 
 export default function DoubtModule() {
@@ -22,7 +21,7 @@ export default function DoubtModule() {
         <h2 className="text-2xl sm:text-3xl font-bold">Llegué a resolver una duda</h2>
         <p className="text-sm text-muted-foreground mt-1">Acceso directo sin navegar por temarios: entra donde lo necesites.</p>
       </div>
-      <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-3">
+      <div className="grid sm:grid-cols-3 gap-3">
         {ACTIONS.map((a) => (
           <Link key={a.to} to={a.to} className="panel p-4 group hover:border-primary/50 transition-colors">
             <div className={`w-10 h-10 rounded-xl grid place-items-center ring-1 ${COLORS[a.color]}`}>

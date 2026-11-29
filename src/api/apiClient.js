@@ -1,5 +1,7 @@
 // @ts-check
-const TOKEN_KEY = 'nexxustech_access_token';
+const TOKEN_KEY = 'apoyandotec_access_token';
+// Llave anterior a la marca única (Fase 1): su token ya no es válido, solo se borra.
+if (typeof window !== 'undefined') window.localStorage.removeItem('nexxustech_access_token');
 // Producción (frontend servido por el mismo Express): /api del mismo dominio, sin configurar nada.
 // Desarrollo (Vite en :5173): cae al API local en :3000. VITE_API_BASE_URL solo hace falta
 // si el frontend vive en un dominio distinto al del API.
@@ -46,8 +48,8 @@ function saveAuth(result) {
 }
 
 const auth = {
-  async register({ email, password }) {
-    return saveAuth(await request('/auth/register', { method: 'POST', body: { email, password } }));
+  async register({ email, password, acceptTerms }) {
+    return saveAuth(await request('/auth/register', { method: 'POST', body: { email, password, accept_terms: acceptTerms } }));
   },
   async login({ email, password }) {
     return saveAuth(await request('/auth/login', { method: 'POST', body: { email, password } }));

@@ -28,7 +28,7 @@ export function createVectorScene(el, onDrag) {
   axis(new THREE.Vector3(0, 1, 0), 0x7C93AC);
 
   const mk = (color) => { const a = new THREE.ArrowHelper(new THREE.Vector3(1, 0, 0), new THREE.Vector3(), 1, color, 0.5, 0.3); scene.add(a); return a; };
-  // Color institucional personalizable (panel "MI ESTILO ITS") para el vector A
+  // Color personalizable (panel "Mi estilo") para el vector A
   const readVectorHex = () => {
     const v = window.getComputedStyle(document.documentElement).getPropertyValue('--sim-vector').trim();
     return /^#[0-9a-fA-F]{6}$/.test(v) ? v : '#C5A059';

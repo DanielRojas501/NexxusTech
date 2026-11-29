@@ -7,7 +7,7 @@ Fecha: 2026-11-28 · Rama base: `fix/build-y-guinda` (commit `0e75b08`) · Fuent
 - **Cada fase se despliega sola.** Al terminar una fase, `main` queda en un estado que se puede publicar en Railway aunque la siguiente nunca empiece. Ninguna fase deja una pantalla que prometa algo que la fase todavía no entrega.
 - **Cada fase termina con `npm run check` en verde** (typecheck de servidor y frontend, lint, pruebas y build) y con las pruebas nuevas que se listan.
 - **Pruebas:** siguen el patrón actual de `server/tests/*.test.ts` (`node:test` + PGlite + la app real, con el helper `call()`), y cada archivo nuevo se agrega al script `test:server` de `package.json`.
-- **Esquema:** a partir de la Fase 0 (paso 0.5, M-6) cada cambio es un archivo numerado en `server/migrations/`. `server/schema.sql` se congela como `001_base.sql`. Los cambios de los pasos 0.1 y 0.3, que ocurren antes de M-6 por el orden obligatorio, se escriben como `ALTER TABLE … ADD COLUMN IF NOT EXISTS` al final de `schema.sql` (idempotente) y quedan absorbidos en `001_base.sql`.
+- **Esquema:** desde la Fase 0 cada cambio es un archivo numerado en `server/migrations/` y nunca se edita uno ya desplegado. La Fase 0 dejó `001_base.sql` (el antiguo `schema.sql`), `002_fase0_pagos_e_ia.sql` y `003_rate_limits.sql`; las fases siguientes siguen en `004`.
 - **Tamaño:** S ≈ 1-3 días, M ≈ 4-8 días, L ≈ 2-3 semanas, para una persona. No incluye producción de contenido académico.
 - **"Decisiones tuyas"** son las que no puedo tomar desde el código. Si no las tomas, la fase usa el valor por defecto marcado con **(def.)**.
 
@@ -184,9 +184,25 @@ CREATE TABLE rate_limit_hits (key text PRIMARY KEY, hits integer NOT NULL, reset
 
 ---
 
-## Fase 1 · Reenfoque
+## Fase 1 · Reenfoque ✅ HECHA (2026-11-29)
 
 **Objetivo:** que un visitante entienda en 5 segundos "pasa el parcial de esta semana", con una sola marca, tres materias y sin módulos que distraigan.
+
+**Decisiones tomadas:** marca **ApoyandoTec**; aviso de privacidad y términos como **borrador marcado** (`TERMS_VERSION = '2026-11-29-borrador'`); cuenta demo `demo@example.com`. `npm run check` en verde (64 pruebas del servidor + 7 de `test:launch`).
+
+**Lo que cambió respecto a lo planeado:**
+- **Rutas:** el inicio no pasó a `/inicio`. `/` muestra la landing a quien no tiene sesión y el inicio a quien la tiene o explora como invitado (dos `ProtectedRoute` con distinto `unauthenticatedElement`). Así no hubo que cambiar ningún enlace a `/`. Una materia oculta (`/materia/calculo-integral`) muestra "No encontramos esta materia" dentro de la app, no la página 404 genérica.
+- **Filtro de materias:** `LAUNCH_SUBJECT_IDS` vive en `src/data/subjects.js` (no en un `launch.js` aparte) y `SUBJECTS` ya viene filtrado, así que catálogo, búsqueda, `getSubject`, Cátedra y examen lo heredan sin tocar cada uno.
+- **Paleta (decisión 2):** no se quitó el tema "Clásico", porque es el **único modo claro**. Se renombró a "Clásico claro" y se quitó "Tec" de los nombres de color. Los colores guinda y dorado siguen igual: cambiarlos es trabajo de diseño y queda como pregunta abierta.
+- **Premium:** el panel y el paywall se **borraron** (no solo se ocultaron); la Fase 4 los rehace con los planes nuevos. El checkout de Premium sigue en el servidor, sin entrada en la UI.
+- **Se borraron también** `MetricCards`, `AreaFilters`, `EvalModeReco` y `simIds.js` (el Dashboard reducido ya no los usa) y `diagnosticBank.js`. En el servidor siguen `DiagnosticResult` y el bono de XP del diagnóstico, sin pantalla.
+- **Examen:** el banco tenía 1-2 generadores por materia. Se agregaron 2 de Física (caída libre, MRUA), 3 de Ecuaciones Diferenciales (decaimiento, periodo masa-resorte, enfriamiento de Newton) y 3 de Química (moles, molaridad, dilución), y se corrigió el bloque con fricción que podía dar aceleración negativa (auditoría de producto, sección 2).
+- **Laboratorio:** quedan solo los simuladores de las 3 materias (rotación y oscilador; Química no tiene simulador) y los problemas en vivo de Física y Ecuaciones Diferenciales. Sin límite diario ni paywall.
+- **Pruebas:** `launch.test.ts` corre con `npm run test:launch` (necesita el alias `@/` del frontend), incluido en `npm run check`.
+- **Code review:** se corrigió que el simulacro podía repetir enunciados (ahora se re-sortean), que el layout se remontaba al pasar de Inicio a otra sección (un solo árbol de rutas), que una caída del servidor cerraba la sesión y mandaba a la landing (solo un 401 la cierra; si no, "Reintentar"), que las reservas usaban la fecha UTC, y que el token con la llave anterior se quedaba en el navegador (se borra al cargar; es la única mención de `nexxustech` en `src/`, a propósito).
+- **Usuarios existentes** quedan con `terms_accepted_at` vacío; no se les pide aceptar al entrar. Si el abogado lo pide, es una pantalla de aceptación en la Fase 2.
+
+**Pruebas a mano antes de desplegar:** ver "Fase 1: verificación manual" al final.
 
 **Decisiones tuyas antes de empezar:**
 1. **Nombre final** (ApoyandoTec, NexxusTech u otro) y resultado de la búsqueda en IMPI. Bloquea la fase: unificarlo cambia `iss`/`aud` del JWT y `TOKEN_KEY`, lo que cierra la sesión de todos. Conviene hacerlo ahora, antes de tener usuarios reales.
@@ -212,7 +228,7 @@ CREATE TABLE rate_limit_hits (key text PRIMARY KEY, hits integer NOT NULL, reset
 | `src/components/asesores/ApplyTutorDialog.jsx:61`, `TutorCard.jsx:42` | "Recibes el 85 %" en lugar de "comisión del 85 %". Sin calificaciones se muestra "Nuevo", no 5.0. |
 | `src/pages/Dashboard.jsx` | Reducir a: materia, reto del día, accesos a las 3 materias. "Mi parcial" completo llega en la Fase 2. |
 
-**Esquema (`003_terminos.sql`):**
+**Esquema (`004_terminos.sql`):**
 ```sql
 ALTER TABLE users ADD COLUMN terms_accepted_at timestamptz;
 ALTER TABLE users ADD COLUMN terms_version text;
@@ -260,7 +276,7 @@ ALTER TABLE users DROP COLUMN daily_3d_credits, DROP COLUMN daily_reset_date;
 
 | Archivo | Cambio |
 |---|---|
-| `server/migrations/004_formato_evaluacion.sql` | Tablas de abajo. |
+| `server/migrations/005_formato_evaluacion.sql` | Tablas de abajo. |
 | `server/store.ts`, `server/validation.ts` | Entidades `Professor` y `EvalFormat` con zod `.strict()`: solo enums, números, booleanos y fechas. **Ningún campo de texto libre**, salvo el nombre del profe (≤ 80 caracteres, sin URL). Lectura pública solo de `status = 'approved'`, sin `created_by_*`. |
 | `server/app.ts` | `POST /api/reports` (cualquier usuario con sesión) y `GET/POST /api/admin/moderation` (solo `role = 'admin'`, middleware `requireAdmin`). |
 | `src/pages/Catedra.jsx` | Reescrita: filtro materia → profe; ficha con ponderaciones (barra), tipo de examen, formulario sí/no, calculadora sí/no, fechas de parciales y "última actualización". Botón "Reportar" con motivos cerrados. Formulario de captura con los mismos campos cerrados. Desaparece la pestaña "Plantillas · exámenes pasados". |
@@ -269,7 +285,7 @@ ALTER TABLE users DROP COLUMN daily_3d_credits, DROP COLUMN daily_reset_date;
 | `src/pages/Exam.jsx` | Simulacro con el tipo de reactivos y el tiempo del formato del profe, si existe. |
 | `server/store.ts` (TABLES) | Quitar `ProfInsight`. |
 
-**Esquema (`004_formato_evaluacion.sql`):**
+**Esquema (`005_formato_evaluacion.sql`):**
 ```sql
 CREATE TABLE professors (
   id           uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -340,7 +356,7 @@ DROP TABLE prof_insights;                                                -- tras
 ### Pruebas (Fase 2)
 
 - `server/tests/evalFormat.test.ts` (nuevo): `.strict()` rechaza campos extra; `CHECK` de suma 100; flujo pendiente → aprobado → visible; ocultamiento con 3 reportes; un reporte por usuario y objetivo; 403 de moderación sin admin; la proyección pública no trae autor.
-- `server/tests/migrations.test.ts`: 004 se aplica sobre una DB con `prof_insights` con datos.
+- `server/tests/infra.test.ts`: 005 se aplica sobre una DB con `prof_insights` con datos.
 
 ### Riesgos (Fase 2)
 
@@ -373,12 +389,12 @@ DROP TABLE prof_insights;                                                -- tras
 | `src/pages/Tutor.jsx`, `src/components/tutor/ProfeBot.jsx` | Botón "Me atoré" → cámara (`<input type="file" accept="image/*" capture="environment">`). Redimensionar en el cliente con `<canvas>` a 1568 px de lado mayor, JPEG 0.8. Mostrar la pista, 👍/👎 y "Hablar con un asesor". |
 | `src/pages/Subject.jsx`, `src/components/subject/ModuleLesson.jsx` | Acceso a "Me atoré" desde cada materia (precarga materia y profe de "mi parcial"). |
 | `server/store.ts`, `server/app.ts` | `tutor_courses`: el asesor declara materia + profe + semestre en que la llevó. `GET /api/tutors?subject_id&professor_id` ordena primero a quien la llevó con ese profe. |
-| `server/app.ts`, `server/mailer.ts` | `GET /api/tutor/bookings` (C-1, paso 3) e índice en `bookings(tutor_id)`; correo al asesor al recibir una solicitud (C-1, paso 4). |
+| `server/app.ts`, `server/mailer.ts` | `GET /api/tutor/bookings` (C-1, paso 3; el índice en `bookings(tutor_id)` ya existe desde 002); correo al asesor al recibir una solicitud (C-1, paso 4). |
 | `src/pages/Asesores.jsx`, `src/components/asesores/ApplyTutorDialog.jsx` | Captura de materias y profes del asesor; vista "Mis solicitudes" para el asesor. |
 | `src/lib/askProfeBot.js` | Los invitados ven "Crea tu cuenta para subir tu foto" en lugar del bot por palabras clave cuando suben foto. |
 | `scripts/eval-stuck.ts` (nuevo) | Corre el conjunto de evaluación contra `server/ai.ts` y reporta: % de paso fallido correcto, % de pistas que filtran el resultado y costo medio por pista. |
 
-**Esquema (`005_me_atore.sql`):**
+**Esquema (`006_me_atore.sql`):**
 ```sql
 ALTER TABLE ai_conversations ADD COLUMN subject_id   text;
 ALTER TABLE ai_conversations ADD COLUMN professor_id uuid REFERENCES professors(id) ON DELETE SET NULL;
@@ -403,7 +419,7 @@ ALTER TABLE bookings ADD COLUMN scheduled_at timestamptz;
 ALTER TABLE bookings DROP CONSTRAINT bookings_status_check;
 ALTER TABLE bookings ADD CONSTRAINT bookings_status_check
   CHECK (status IN ('requested', 'pending', 'awaiting_payment', 'confirmed', 'declined'));
-CREATE INDEX bookings_tutor_idx ON bookings (tutor_id);
+-- bookings(tutor_id) ya tiene índice desde 002.
 ```
 
 ### Criterios de aceptación (Fase 3)
@@ -463,7 +479,7 @@ CREATE INDEX bookings_tutor_idx ON bookings (tutor_id);
 | `src/pages/Asesores.jsx` | Onboarding de Connect para el asesor, estado de pagos, "Marcar como impartida". |
 | `.env.example`, `README.md` | `STRIPE_PRICE_PASS`, `STRIPE_PRICE_SEMESTER`, `SEMESTER_END_DATES`; los eventos nuevos del webhook. |
 
-**Esquema (`006_monetizacion.sql`):**
+**Esquema (`007_monetizacion.sql`):**
 ```sql
 ALTER TABLE users ADD COLUMN trial_started_at timestamptz;
 ALTER TABLE users ADD COLUMN trial_ends_at    timestamptz;
@@ -551,10 +567,10 @@ ALTER TABLE users DROP COLUMN subscription_status;                       -- lo s
 | `src/pages/admin/*.jsx` | `Moderacion`, `Asesores`, `Pagos` y `Embudo`, detrás de `ProtectedRoute` con rol. |
 | `server/app.ts` (`POST /api/events`) | Recibe eventos con nombre de una lista cerrada; sin sesión usa un `anon_id` aleatorio de `localStorage`, que se liga al `user_id` al registrarse. Rate limit propio. |
 | `src/lib/track.js` (nuevo, ~15 líneas) | `track(name, props)` con `navigator.sendBeacon`. Llamadas en: landing vista, registro completo, foto subida, pista recibida, 👍, escalado a asesor, checkout iniciado y pago completado (este último lo registra el servidor desde el webhook, no el cliente). |
-| `server/migrations/007_admin_analytics.sql` | Tablas y vista de abajo. |
+| `server/migrations/008_admin_analytics.sql` | Tablas y vista de abajo. |
 | `src/pages/Encuesta.jsx` o un modal | "¿Pasaste el parcial?" una vez pasada la fecha del parcial de "mi parcial": la métrica estrella de la auditoría de producto. |
 
-**Esquema (`007_admin_analytics.sql`):**
+**Esquema (`008_admin_analytics.sql`):**
 ```sql
 CREATE TABLE admin_actions (
   id          bigserial PRIMARY KEY,
@@ -752,3 +768,18 @@ Lo que las pruebas automáticas no cubren porque necesita Stripe en modo test, c
 8. **Portada en el celular:** abre `/` con la red en "Fast 4G" en las DevTools. En la pestaña Network no debe descargarse ningún `vendor-three-*.js` hasta abrir un simulador.
 9. **Simuladores:** abre Laboratorio, una materia con simulador y un problema en vivo. Cada simulador debe mostrar "Cargando simulador…" un instante y luego funcionar igual que antes.
 10. **Healthcheck:** confirma que el healthcheck de Railway apunta a `/api/health` (ahora puede responder 503 si la base no contesta).
+
+---
+
+## Fase 1: verificación manual
+
+1. **Sesiones:** al desplegar, todas las sesiones abiertas se cierran (cambiaron `iss`/`aud` del JWT y la llave del token). Avísalo si ya hay usuarios.
+2. **Landing:** abre `/` en una ventana privada en el celular. Debe verse la landing, no el login. "Explorar sin cuenta" entra al inicio; "Crear cuenta" lleva al registro.
+3. **Lighthouse** móvil en `/`: rendimiento ≥ 85. En la pestaña Network no debe cargarse `vendor-three` ni `vendor-katex`.
+4. **Registro:** el botón está deshabilitado hasta marcar la casilla. Los enlaces al aviso y los términos abren en otra pestaña.
+5. **Páginas legales:** `/privacidad` y `/terminos` cargan sin sesión, con el aviso de "Versión preliminar". Completa los datos entre corchetes (responsable, domicilio, correo, proveedor de IA) y pásalos al abogado. Cuando estén revisados, cambia `TERMS_VERSION` en `src/lib/legal.ts` (quitar "borrador" quita el aviso).
+6. **Materias:** el inicio, la búsqueda (Ctrl+K), el examen y el Laboratorio solo muestran Física, Química y Ecuaciones Diferenciales. `/diagnostico` y `/formulario` dan 404.
+7. **Simulacro:** haz uno de cada materia y revisa que las respuestas de los reactivos nuevos sean correctas (sobre todo Química y enfriamiento de Newton).
+8. **Marca:** recorre la app buscando "Oficial", "ITS/UCA", "Tec Saltillo" o el correo `@saltillo.tecnm.mx`. El pie "no es un sitio oficial" aparece en todas las páginas.
+9. **Asesores:** un asesor sin sesiones muestra "Nuevo" en lugar de 5.0 estrellas.
+10. **IMPI:** la búsqueda del nombre "ApoyandoTec" sigue pendiente (decisión 1).

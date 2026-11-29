@@ -82,7 +82,7 @@ async function call(method: string, path: string, token?: string, body?: unknown
 
 let counter = 0;
 async function register() {
-  const reply = await call('POST', '/api/auth/register', undefined, { email: `bc${++counter}@example.com`, password: 'Sup3rSecret!' });
+  const reply = await call('POST', '/api/auth/register', undefined, { email: `bc${++counter}@example.com`, password: 'Sup3rSecret!', accept_terms: true });
   assert.equal(reply.status, 201);
   return { token: reply.body.token as string, id: reply.body.user.id as string };
 }

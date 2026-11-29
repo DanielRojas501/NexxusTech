@@ -109,12 +109,12 @@ export default function AuthLayout({ title, subtitle, footer, children }) {
         <div className="space-y-5 max-w-lg">
           <div>
             <h2 className="font-heading text-4xl 2xl:text-5xl font-bold leading-[1.05] tracking-tight">
-              Tronco común,
+              Pasa el parcial
               <br />
-              sin brechas.
+              de esta semana.
             </h2>
             <p className="mt-4 text-guinda-100 leading-relaxed">
-              Teoría, simuladores y exámenes de práctica para las materias de los primeros semestres de ingeniería.
+              Ejercicios con pista, simulacros y simuladores de Física, Química y Ecuaciones Diferenciales.
             </p>
           </div>
           <TitleBlock sheet={title} />

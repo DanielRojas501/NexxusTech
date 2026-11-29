@@ -1,6 +1,6 @@
 # ApoyandoTec
 
-Plataforma educativa para estudiantes del **Instituto Tecnológico de Saltillo (ITS)**: teoría, simuladores interactivos y exámenes de práctica para las materias del tronco común de ingeniería.
+**Pasa el parcial de esta semana.** Plataforma de estudio para estudiantes del Instituto Tecnológico de Saltillo (ITS): ejercicios con pista, simulacros por materia y simuladores interactivos de Física General / Dinámica, Química General y Ecuaciones Diferenciales.
 
 > Proyecto estudiantil independiente; no es un sitio oficial del TecNM.
 
@@ -8,19 +8,18 @@ Plataforma educativa para estudiantes del **Instituto Tecnológico de Saltillo (
 
 | Módulo | Ruta | Para qué sirve |
 |---|---|---|
-| Dashboard | `/` | Avance por materia, racha diaria, reto del día y métricas. |
+| Landing / Inicio | `/` | Sin sesión: landing pública. Con sesión o como invitado: las 3 materias, reto del día y accesos directos. |
 | Materias | `/materia/:id` | Temario, teoría, ejemplos resueltos y ejercicios con revisión paso a paso. |
-| Laboratorio | `/laboratorio` | Simuladores 2D/3D: armaduras, engranes, motor, rotación, oscilador, graficador, redes/Simplex. |
-| Examen | `/examen` | Simulador de examen parcial cronometrado, con calculadora y formulario. |
-| Diagnóstico | `/diagnostico` | Evaluación inicial (álgebra, trigonometría, geometría, cálculo y física) con una ruta recomendada. |
+| Laboratorio | `/laboratorio` | Simuladores de las materias de lanzamiento (rotación, oscilador) y problemas en vivo, gratis y sin límite. |
+| Examen | `/examen` | Simulacro de parcial de una materia, cronometrado, con calculadora y formulario. |
 | Cátedra | `/catedra` | Tips y plantillas que comparten los estudiantes sobre cada materia y profesor. |
 | Profe Bot | `/tutor` | Tutor IA con el contexto del ejercicio o simulador (en modo simulado si no hay `AI_API_KEY`). |
 | Asesores | `/asesores` | Directorio de asesores estudiantes; se agenda y paga una sesión con Stripe. |
-| Formulario | `/formulario` | Fórmulas clave por materia. |
+| Aviso de privacidad / Términos | `/privacidad`, `/terminos` | Públicas. **Borrador** pendiente de revisión legal (`src/lib/legal.ts`). |
 
-**Materias:** Cálculo Diferencial, Integral y Vectorial, Álgebra Lineal, Ecuaciones Diferenciales, Métodos Numéricos, Probabilidad y Estadística, Investigación de Operaciones, Fundamentos de Programación, Contabilidad de Costos e Ingeniería Económica, Física General / Dinámica, Electricidad y Magnetismo, Termodinámica, Estática y Dinámica de Estructuras, Química General y Propiedades de los Materiales.
+**Materias de lanzamiento:** Física General / Dinámica, Química General y Ecuaciones Diferenciales (`LAUNCH_SUBJECT_IDS` en `src/data/subjects.js`). El contenido de las otras 15 materias sigue en `src/data/` pero sin catálogo ni ruta; para reactivar una basta con agregar su id.
 
-**Progreso:** XP y nivel, racha con protectores, créditos 3D diarios y plan Premium (Stripe). Se puede **explorar sin cuenta** (el avance se guarda en el navegador) o entrar con la **cuenta demo**.
+**Progreso:** XP y nivel, racha con protectores y reto del día. Se puede **explorar sin cuenta** (el avance se guarda en el navegador) o entrar con la **cuenta demo**.
 
 ## Arquitectura
 
@@ -97,6 +96,7 @@ NexxusTech/
 
 ## Pruebas y verificación
 ```bash
+npm run test:launch       # 7 pruebas: solo las 3 materias en catálogo, búsqueda, examen y Laboratorio
 npm run test:server       # 64 pruebas (JWT, mass-assignment, reservas y pagos, cuota de IA, migraciones, rate limit, racha…)
 npm run typecheck:server  # tipos del backend
 npm run typecheck         # frontend (checkJs por archivo con // @ts-check)

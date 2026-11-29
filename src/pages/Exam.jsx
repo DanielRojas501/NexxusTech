@@ -13,7 +13,7 @@ export default function Exam() {
   const [config, setConfig] = useState({ minutes: 25, questions: [] });
   const [result, setResult] = useState(null);
 
-  const start = (minutes, count) => { setConfig({ minutes, questions: buildExam(count) }); setStage('run'); };
+  const start = (minutes, count, subject) => { setConfig({ minutes, questions: buildExam(count, subject) }); setStage('run'); };
 
   const finish = async (answers, timeUsed) => {
     setResult({ answers, timeUsed });
@@ -27,7 +27,7 @@ export default function Exam() {
           correct,
           total: config.questions.length,
           duration_sec: timeUsed,
-          detail: { areas: config.questions.map((q) => q.area) },
+          detail: { subject: config.questions[0]?.subject, areas: config.questions.map((q) => q.area) },
         });
         await awardXP('exam', { correct, total: config.questions.length });
         await checkUserAuth();

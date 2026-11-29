@@ -22,7 +22,13 @@ export const passwordSchema = z
   .min(8, 'La contraseña debe tener entre 8 y 128 caracteres.')
   .max(128, 'La contraseña debe tener entre 8 y 128 caracteres.');
 
-export const registerSchema = z.object({ email: emailSchema, password: passwordSchema });
+export const registerSchema = z.object({
+  email: emailSchema,
+  password: passwordSchema,
+  accept_terms: z.literal(true, {
+    errorMap: () => ({ message: 'Debes aceptar el aviso de privacidad y los términos para crear tu cuenta.' }),
+  }),
+});
 export const loginSchema = z.object({
   email: emailSchema,
   password: z.string().trim().min(1).max(128),
@@ -38,7 +44,7 @@ export const verifyEmailSchema = z.object({ token: z.string().trim().min(20).max
  * PATCH /api/auth/me — LISTA BLANCA ESTRICTA.
  * Solo datos de perfil. XP, nivel, racha, créditos, suscripción, rol y is_tutor
  * son atributos del servidor y se modifican únicamente mediante reglas de negocio
- * (ver /functions/awardXp, /touchStreak, /consume3DCredit, Stripe, TutorProfile).
+ * (ver /functions/awardXp, Stripe, TutorProfile).
  */
 export const profileUpdateSchema = z
   .object({ full_name: z.string().trim().min(1).max(80) })

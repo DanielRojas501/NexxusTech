@@ -9,7 +9,7 @@ import AuthLayout from "@/components/AuthLayout";
 import { safeReturnTo } from "@/lib/authReturnTo";
 import { startGuestSession, startDemoSession, exitGuestSession } from "@/lib/guestStore";
 
-const DEMO = { email: "demo@saltillo.tecnm.mx", password: "apoyandotec" };
+const DEMO = { email: "demo@example.com", password: "apoyandotec" };
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
 export default function Login() {

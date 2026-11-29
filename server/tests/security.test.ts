@@ -66,7 +66,7 @@ async function register(prefix = 'user') {
   // Esta suite crea más de 30 cuentas desde la misma IP; el límite de registro no es lo que se prueba aquí.
   await db.query("DELETE FROM rate_limit_hits WHERE key LIKE 'register|%'");
   const email = `${prefix}${++counter}@example.com`;
-  const reply = await call('POST', '/api/auth/register', { body: { email, password: 'Sup3rSecret!' } });
+  const reply = await call('POST', '/api/auth/register', { body: { email, password: 'Sup3rSecret!', accept_terms: true } });
   assert.equal(reply.status, 201, JSON.stringify(reply.body));
   return { email, token: reply.body.token as string, id: reply.body.user.id as string };
 }
@@ -113,6 +113,33 @@ describe('1. Asignación masiva en PATCH /api/auth/me', () => {
 });
 
 // ---------------------------------------------------------------------------
+describe('1b. Aceptación del aviso de privacidad y los términos', () => {
+  it('sin accept_terms: true no se crea la cuenta; con él se guarda la versión que fija el servidor', async () => {
+    const { TERMS_VERSION } = await import('../../src/lib/legal.js');
+    for (const body of [
+      { email: 'sinterminos@example.com', password: 'Sup3rSecret!' },
+      { email: 'sinterminos@example.com', password: 'Sup3rSecret!', accept_terms: false },
+      { email: 'sinterminos@example.com', password: 'Sup3rSecret!', accept_terms: 'true' },
+    ]) {
+      const reply = await call('POST', '/api/auth/register', { body });
+      assert.equal(reply.status, 400, JSON.stringify(body));
+      assert.match(reply.body.error, /aviso de privacidad/);
+    }
+    assert.equal(await store.findUserByEmail('sinterminos@example.com'), undefined, 'no quedó ninguna cuenta a medias');
+
+    const { email } = await register('terms');
+    const user = (await store.findUserByEmail(email))!;
+    assert.equal(user.terms_version, TERMS_VERSION);
+    assert.ok(user.terms_accepted_at);
+    // La versión no la puede fijar el cliente.
+    const forged = await call('POST', '/api/auth/register', {
+      body: { email: 'forja@example.com', password: 'Sup3rSecret!', accept_terms: true, terms_version: 'otra' },
+    });
+    assert.equal(forged.status, 201);
+    assert.equal((await store.findUserByEmail('forja@example.com'))!.terms_version, TERMS_VERSION);
+  });
+});
+
 describe('2. Restablecimiento de contraseña', () => {
   it('nunca devuelve el enlace/token en la respuesta y es idéntica exista o no la cuenta', async () => {
     const { email } = await register('reset');
@@ -153,7 +180,7 @@ describe('3. Validación del JWT', () => {
   it('rechaza tokens forjados con el antiguo secreto estático', async () => {
     const { id } = await register();
     const now = Math.floor(Date.now() / 1000);
-    const claims = { sub: id, iat: now, exp: now + 3600, iss: 'nexxustech', aud: 'nexxustech-web', pwv: 0 };
+    const claims = { sub: id, iat: now, exp: now + 3600, iss: 'apoyandotec', aud: 'apoyandotec-web', pwv: 0 };
     const forged = forgeToken('local-development-secret-change-before-deployment', claims);
     assert.equal((await call('GET', '/api/auth/me', { token: forged })).status, 401);
   });
@@ -161,7 +188,7 @@ describe('3. Validación del JWT', () => {
   it('rechaza alg=none, claims faltantes, expirados y firmas alteradas', async () => {
     const { id, token } = await register();
     const now = Math.floor(Date.now() / 1000);
-    const good = { sub: id, iat: now, exp: now + 3600, iss: 'nexxustech', aud: 'nexxustech-web', pwv: 0 };
+    const good = { sub: id, iat: now, exp: now + 3600, iss: 'apoyandotec', aud: 'apoyandotec-web', pwv: 0 };
     const cases: Record<string, string> = {
       'alg none': `${b64({ alg: 'none', typ: 'JWT' })}.${b64(good)}.`,
       'alg HS512 declarado': forgeToken(JWT_SECRET, good, { alg: 'HS512', typ: 'JWT' }),
@@ -169,6 +196,8 @@ describe('3. Validación del JWT', () => {
       'expirado': forgeToken(JWT_SECRET, { ...good, exp: now - 10 }),
       'iat en el futuro': forgeToken(JWT_SECRET, { ...good, iat: now + 99999 }),
       'audiencia ajena': forgeToken(JWT_SECRET, { ...good, aud: 'otra-app' }),
+      // Fase 1: la marca única cambió iss/aud; las sesiones con el nombre anterior se cierran.
+      'emisor anterior (nexxustech)': forgeToken(JWT_SECRET, { ...good, iss: 'nexxustech', aud: 'nexxustech-web' }),
       'payload alterado': `${token.split('.')[0]}.${b64({ ...good, sub: 'otro-usuario' })}.${token.split('.')[2]}`,
     };
     for (const [name, candidate] of Object.entries(cases)) {
@@ -454,19 +483,6 @@ describe('7. Reglas de progresión controladas por el servidor', () => {
     assert.deepEqual(me.diagnostic_result, { correct: 12, total: 20, critical: ['physics'] });
     assert.equal((await call('POST', '/api/functions/awardXp', { token, body: { kind: 'diagnostic' } })).body.awarded, 50);
     assert.equal((await call('POST', '/api/functions/awardXp', { token, body: { kind: 'diagnostic' } })).body.awarded, 0);
-  });
-
-  it('créditos 3D: 3 por día en Free, ilimitados en Premium, no se pueden restablecer desde el cliente', async () => {
-    const { token, id } = await register();
-    const use = () => call('POST', '/api/functions/consume3DCredit', { token });
-    assert.deepEqual((await use()).body.allowed, true);
-    assert.deepEqual((await use()).body.allowed, true);
-    assert.deepEqual((await use()).body.allowed, true);
-    assert.equal((await use()).body.allowed, false);
-    assert.equal((await call('PATCH', '/api/auth/me', { token, body: { daily_3d_credits: 0 } })).status, 400);
-    assert.equal((await use()).body.allowed, false);
-    await store.applySubscriptionState(id, { entitled: true, eventAt: 1 });
-    assert.equal((await use()).body.allowed, true, 'Premium no consume cupo');
   });
 
   it('la racha la calcula el servidor y solo cuenta al estudiar', async () => {

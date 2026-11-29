@@ -37,7 +37,8 @@ export const AuthProvider = ({ children }) => {
       setIsAuthenticated(true);
       setAuthError(null);
     } catch (error) {
-      clearAccessToken();
+      // Solo un 401 significa sesión inválida; con el servidor caído el token se conserva.
+      if (error.status === 401) clearAccessToken();
       setUser(null);
       setIsAuthenticated(false);
       setAuthError(error.status === 401 ? { type: 'auth_required', message: error.message } : {

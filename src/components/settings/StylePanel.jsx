@@ -13,7 +13,7 @@ export default function StylePanel({ open, onClose }) {
       <div className="relative w-full max-w-md max-h-[88vh] overflow-y-auto rounded-2xl border border-dorado-700/40 bg-card shadow-2xl shadow-black/50">
         <div className="flex items-center justify-between px-5 py-4 border-b border-border">
           <span className="flex items-center gap-2 font-heading font-semibold">
-            <Palette className="w-4 h-4 text-dorado-400" /> MI ESTILO ITS
+            <Palette className="w-4 h-4 text-dorado-400" /> Mi estilo
           </span>
           <button onClick={onClose} className="p-1.5 rounded-lg text-muted-foreground hover:text-foreground hover:bg-secondary">
             <X className="w-4 h-4" />

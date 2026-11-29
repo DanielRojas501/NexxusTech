@@ -20,12 +20,12 @@ import {
   ALLOWED_BOOKING_HOURS,
 } from './pricing.js';
 import { createRateLimiters } from './rateLimits.js';
+import { TERMS_VERSION } from '../src/lib/legal.js';
 import { getStripe, handleStripeEvent, fulfillCheckoutSession } from './stripeService.js';
 import {
   appendConversation,
   attachCheckoutSession,
   awardXp,
-  consume3DCredit,
   consumeAiCall,
   consumeEmailVerificationToken,
   consumePasswordResetToken,
@@ -279,7 +279,8 @@ export function createApp() {
   // ===========================================================================
   app.post('/api/auth/register', limits.register, asyncRoute(async (req, res) => {
     const { email, password } = parseBody(registerSchema, requestData(req));
-    const user = await createUser(email, await hashPassword(password));
+    // registerSchema exige accept_terms: true; la versión aceptada la fija el servidor, no el cliente.
+    const user = await createUser(email, await hashPassword(password), TERMS_VERSION);
     // La cuenta ya existe: si falla preparar el correo, se reenvía después desde Profe Bot.
     await queueVerificationEmail(user).catch((error: unknown) => {
       console.error('[auth] No se pudo preparar la verificación:', error instanceof Error ? error.message : error);
@@ -395,9 +396,6 @@ export function createApp() {
     }
     return res.json(await awardXp(user.id, amount, localToday(), once));
   });
-
-  app.post('/api/functions/consume3DCredit', requireAuth, limits.writes, async (req, res) =>
-    res.json(await consume3DCredit(req.userId!, localToday())));
 
   // ===========================================================================
   // Funciones públicas / IA

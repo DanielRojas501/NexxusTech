@@ -2,7 +2,7 @@ import { lazy, Suspense } from 'react'
 import { Toaster } from "@/components/ui/toaster"
 import { QueryClientProvider } from '@tanstack/react-query'
 import { queryClientInstance } from '@/lib/query-client'
-import { BrowserRouter as Router, Route, Routes, Navigate } from 'react-router-dom';
+import { BrowserRouter as Router, Route, Routes, Navigate, useLocation } from 'react-router-dom';
 import PageNotFound from '@/lib/PageNotFound';
 import { AuthProvider, useAuth } from '@/lib/AuthContext';
 import UserNotRegisteredError from '@/components/UserNotRegisteredError';
@@ -18,15 +18,19 @@ const Register = lazy(() => import('@/pages/Register'));
 const ForgotPassword = lazy(() => import('@/pages/ForgotPassword'));
 const ResetPassword = lazy(() => import('@/pages/ResetPassword'));
 const VerifyEmail = lazy(() => import('@/pages/VerifyEmail'));
+const Landing = lazy(() => import('@/pages/Landing'));
+const Privacidad = lazy(() => import('@/pages/Privacidad'));
+const Terminos = lazy(() => import('@/pages/Terminos'));
 const Dashboard = lazy(() => import('@/pages/Dashboard'));
 const Subject = lazy(() => import('@/pages/Subject'));
 const Lab = lazy(() => import('@/pages/Lab'));
 const Exam = lazy(() => import('@/pages/Exam'));
-const Diagnostico = lazy(() => import('@/pages/Diagnostico'));
 const Catedra = lazy(() => import('@/pages/Catedra'));
 const Tutor = lazy(() => import('@/pages/Tutor'));
-const Formulario = lazy(() => import('@/pages/Formulario'));
 const Asesores = lazy(() => import('@/pages/Asesores'));
+
+/** Sin sesión: "/" es la landing pública; cualquier otra página de la app pide iniciar sesión. */
+const Unauthenticated = () => (useLocation().pathname === '/' ? <Landing /> : <Navigate to="/login" replace />);
 
 const PageSpinner = () => (
   <div className="fixed inset-0 flex items-center justify-center bg-background">
@@ -49,7 +53,7 @@ const AuthenticatedApp = () => {
     if (authError.type === 'user_not_registered') {
       return <UserNotRegisteredError />;
     } else if (authError.type === 'auth_required' && !isAuthPage()) {
-      // En /login, /register… se muestra la pantalla; redirigir generaba /login?returnTo=%2Flogin.
+      // En las páginas públicas (/, /login, /privacidad…) se muestra la pantalla; redirigir generaba /login?returnTo=%2Flogin.
       navigateToLogin();
       return null;
     }
@@ -63,17 +67,18 @@ const AuthenticatedApp = () => {
       <Route path="/forgot-password" element={<ForgotPassword />} />
       <Route path="/reset-password" element={<ResetPassword />} />
       <Route path="/verificar-correo" element={<VerifyEmail />} />
-      <Route element={<ProtectedRoute unauthenticatedElement={<Navigate to="/login" replace />} />}>
+      <Route path="/privacidad" element={<Privacidad />} />
+      <Route path="/terminos" element={<Terminos />} />
+      {/* "/" es la landing para quien no tiene sesión y el inicio para quien sí (o explora como invitado). */}
+      <Route element={<ProtectedRoute unauthenticatedElement={<Unauthenticated />} />}>
         <Route element={<AppLayout />}>
           <Route path="/" element={<Dashboard />} />
           <Route path="/materia/:id" element={<Subject />} />
           <Route path="/laboratorio" element={<Lab />} />
           <Route path="/examen" element={<Exam />} />
-          <Route path="/diagnostico" element={<Diagnostico />} />
           <Route path="/catedra" element={<Catedra />} />
           <Route path="/tutor" element={<Tutor />} />
           <Route path="/asesores" element={<Asesores />} />
-          <Route path="/formulario" element={<Formulario />} />
         </Route>
       </Route>
       <Route path="*" element={<PageNotFound />} />

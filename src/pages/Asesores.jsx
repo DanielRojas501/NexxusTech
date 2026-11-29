@@ -4,11 +4,9 @@ import Pills from '@/components/sims/Pills';
 import TutorCard from '@/components/asesores/TutorCard';
 import ApplyTutorDialog from '@/components/asesores/ApplyTutorDialog';
 import BookingDialog from '@/components/monetization/BookingDialog';
-import AdBanner from '@/components/monetization/AdBanner';
 import CheckoutSuccess from '@/components/monetization/CheckoutSuccess';
 import { api } from '@/api/apiClient';
 import { useAuth } from '@/lib/AuthContext';
-import { isPremium } from '@/lib/monetization';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 
@@ -79,10 +77,10 @@ export default function Asesores() {
       <section className="space-y-6">
         <div className="flex flex-wrap items-end justify-between gap-4">
           <div>
-            <span className="text-xs uppercase tracking-widest text-dorado-300">Red de Asesores & Asesorías · ITS/UCA</span>
+            <span className="text-xs uppercase tracking-widest text-dorado-300">Red de asesores</span>
             <h1 className="text-3xl sm:text-4xl font-bold mt-2">Asesorías de ingeniería</h1>
             <p className="text-muted-foreground mt-2 max-w-2xl">
-              Agenda sesiones con ingenieros, egresados y estudiantes avanzados verificados. El pago se procesa con Stripe y la plataforma retiene el 15% de comisión.
+              Encuentra a alguien que ya pasó la materia. El pago se procesa con Stripe y la plataforma retiene el 15 % de comisión.
             </p>
           </div>
           {user && !user.is_guest ? (
@@ -123,8 +121,6 @@ export default function Asesores() {
           </div>
         )}
       </section>
-
-      {!isPremium(user) && <AdBanner variant="foot" />}
 
       {bookings.length > 0 && (
         <section className="space-y-4">

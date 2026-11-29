@@ -1,7 +1,7 @@
 // Reglas de la racha. Las usan el servidor (server/store.ts) y el modo invitado
 // (src/lib/guestStore.js), así que una cuenta y un invitado cuentan igual.
 
-// ponytail: zona horaria fija del Tec Saltillo; si la plataforma sale de Coahuila, guárdala por usuario.
+// ponytail: zona horaria fija de Saltillo; si la plataforma sale de Coahuila, guárdala por usuario.
 export const TIMEZONE = 'America/Monterrey';
 export const FREEZE_EVERY = 7; // cada 7 días seguidos ganas un protector
 export const MAX_FREEZES = 2;
