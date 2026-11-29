@@ -161,7 +161,7 @@ describe('Fase 3: la pista', () => {
     assert.match(generic.body.hint, /paso 4/);
   });
 
-  it('si el modelo falla o se niega, responde 502 y la foto no cuenta; lo cobrado sí cuenta para el tope', async () => {
+  it('si el modelo falla responde 502 y la foto no cuenta; si se niega (cobrado), cuenta para la cuota y el tope', async () => {
     const { token } = await register();
     const today = localToday();
     await db.query('DELETE FROM ai_usage_daily WHERE day = $1', [today]);
@@ -171,10 +171,8 @@ describe('Fase 3: la pista', () => {
     assert.equal(afterRefusal.cost_cents, 1, 'el rechazo se cobró (10 tokens de entrada) y se registró');
     queue = [new Error('red caída')];
     assert.equal((await upload(token, JPEG)).status, 502);
-    queue = ['refusal'];
-    assert.equal((await upload(token, JPEG)).status, 502);
     queue = [];
-    assert.equal((await upload(token, JPEG)).body.remaining, FREE_DAILY_AI_PHOTOS - 1, 'las fallas se devolvieron');
+    assert.equal((await upload(token, JPEG)).body.remaining, FREE_DAILY_AI_PHOTOS - 2, 'la caída de red se devolvió; el rechazo cobrado no');
   });
 
   it(`la foto ${FREE_DAILY_AI_PHOTOS + 1} del día responde 429 y el gasto registrado es el real`, async () => {
@@ -185,10 +183,27 @@ describe('Fase 3: la pista', () => {
     const over = await upload(token, JPEG);
     assert.equal(over.status, 429);
     assert.equal(over.body.code, 'ai_photo_quota');
-    // 3,000 tokens de entrada y 900 de salida en Sonnet 5.5 ≈ 27 centavos por foto (no los 30 reservados).
+    // 3,000 tokens de entrada y 900 de salida en Sonnet 5.5 ≈ 27 centavos por foto (no los 340 reservados).
     const [day] = await db.query('SELECT calls, cost_cents FROM ai_usage_daily WHERE day = $1', [today]);
     assert.equal(day.calls, FREE_DAILY_AI_PHOTOS);
     assert.equal(day.cost_cents, FREE_DAILY_AI_PHOTOS * 27);
+  });
+
+  it('cada foto reserva el peor caso: cerca del tope diario ya no se acepta otra', async () => {
+    const { token } = await register();
+    const today = localToday();
+    const budget = 50 * 100; // AI_DAILY_BUDGET_MXN por defecto
+    await db.query(
+      'INSERT INTO ai_usage_daily (day, calls, cost_cents) VALUES ($1, 0, $2) ON CONFLICT (day) DO UPDATE SET cost_cents = $2',
+      [today, budget - 100],
+    );
+    try {
+      const reply = await upload(token, JPEG);
+      assert.equal(reply.status, 503, 'faltan 100 centavos y el peor caso de una foto es 340');
+      assert.equal(reply.body.code, 'ai_budget');
+    } finally {
+      await db.query('DELETE FROM ai_usage_daily WHERE day = $1', [today]);
+    }
   });
 
   it('los seguimientos de texto usan la transcripción guardada, no lo que mande el cliente', async () => {

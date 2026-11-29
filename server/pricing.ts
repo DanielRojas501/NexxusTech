@@ -38,7 +38,13 @@ export const PREMIUM_DAILY_AI_CALLS = 200;
 // por el costo real calculado con `usage` de cada respuesta, cuando entren las fotos.
 export const AI_CALL_COST_CENTS = 1;
 
-/** "Me atoré": fotos por día. Cada foto reserva un costo estimado y luego se ajusta al real (`usage`). */
+/** "Me atoré": fotos por día. */
 export const FREE_DAILY_AI_PHOTOS = 3;
 export const PREMIUM_DAILY_AI_PHOTOS = 20;
-export const AI_PHOTO_COST_CENTS = 30; // ≈ $0.30 MXN con Sonnet 5.5 (docs/plan.md, unit economics)
+/**
+ * Cada foto reserva del tope diario el PEOR caso y luego se ajusta al costo real (`usage`): así varias
+ * fotos simultáneas no rebasan el presupuesto. Peor caso = 2 llamadas (pista + reintento) × (≈ 3,000
+ * tokens de entrada + 4,000 de salida, el max_tokens de server/ai.ts) a la tarifa más alta (Opus 5.5,
+ * por si responde el modelo de respaldo), a $18 MXN por dólar ≈ $3.31 MXN. Lo típico son ≈ $0.27.
+ */
+export const AI_PHOTO_COST_CENTS = 340;

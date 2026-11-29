@@ -150,7 +150,7 @@ async function callClaude(content: Anthropic.Beta.Messages.BetaContentBlockParam
   try {
     response = await client.beta.messages.create({
     model: config.ai.stuckModel,
-    max_tokens: 8000,
+    max_tokens: 4000, // acota el peor caso que reserva AI_PHOTO_COST_CENTS (server/pricing.ts)
     betas: ['server-side-fallback-2026-07-01'],
     fallbacks: 'default', // si el modelo declina por seguridad, el servidor de Anthropic reintenta con otro
     system: STUCK_SYSTEM + extraRule,

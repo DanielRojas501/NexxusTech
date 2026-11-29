@@ -536,11 +536,13 @@ export function createApp() {
       const { subject_id: subjectId, professor_id: professorId } = parsed.data;
       let delivered = false;
       let settled = false;
+      let billed = false;
       try {
         const { answer, costCents } = await analyzeStuck(req.body, mediaType, `Materia: ${subjectId}`);
         // Lo que Anthropic cobró cuenta para el tope diario aunque no haya pista (rechazo, JSON inválido).
         await settleAiCost(today, 'photo', costCents);
         settled = true;
+        billed = costCents > 0;
         if (!answer) return res.status(502).json({ error: 'No pudimos leer tu foto. Intenta con otra más clara.' });
         const transcript = [
           ...answer.steps.map((step, i) => `${i + 1}. ${step}`),
@@ -553,8 +555,9 @@ export function createApp() {
         // Ni la transcripción ni el resultado salen al cliente: solo el paso y la pista.
         return res.json({ conversation_id: conversationId, failed_step: answer.failedStep, hint: answer.hint, remaining: quota.remaining });
       } finally {
-        // Sin pista, la foto no le cuenta al alumno; el gasto ya registrado se queda.
-        if (!delivered) await refundAiCall(userId, today, 'photo', { budget: !settled });
+        // Solo se devuelve la foto si no costó nada (red caída, timeout). Si el modelo corrió y se cobró
+        // (un rechazo, una respuesta inservible), cuenta: si no, fotos que provocan rechazos serían gratis.
+        if (!delivered && !billed) await refundAiCall(userId, today, 'photo', { budget: !settled });
       }
     }),
   );

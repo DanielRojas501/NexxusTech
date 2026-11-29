@@ -698,9 +698,10 @@ export function listTutorsFor(subjectId: string, professorId: string | null): Pr
        CASE WHEN $2::uuid IS NOT NULL AND c.professor_id = $2::uuid THEN 'professor'
             WHEN c.tutor_id IS NOT NULL THEN 'subject' END AS match
      FROM tutor_profiles t
+     JOIN users u ON u.id = t.created_by_id AND u.email_verified_at IS NOT NULL -- solo asesores con correo propio
      LEFT JOIN tutor_courses c ON c.tutor_id = t.id AND c.subject_id = $1
      LEFT JOIN professors p ON p.id = c.professor_id AND p.status = 'approved'
-     WHERE c.tutor_id IS NOT NULL OR $1 = ANY(t.subjects_offered)
+     WHERE (c.tutor_id IS NOT NULL OR $1 = ANY(t.subjects_offered))
      ORDER BY (c.professor_id IS NOT DISTINCT FROM $2::uuid AND $2::uuid IS NOT NULL) DESC,
               (c.tutor_id IS NOT NULL) DESC, c.verified DESC NULLS LAST, t.total_sessions DESC
      LIMIT 50`,
@@ -1015,6 +1016,9 @@ export function createBooking(
       // Una solicitud manda un correo al asesor con el del alumno: exige correo verificado y una sola abierta por asesor.
       const [me] = await q('SELECT email_verified_at FROM users WHERE id = $1', [userId]);
       if (!me.email_verified_at) throw httpError(403, 'Confirma tu correo para pedir una asesoría.');
+      // Tampoco se le manda un correo a un asesor que no ha verificado el suyo (podría ser el de otra persona).
+      const [owner] = await q('SELECT email_verified_at FROM users WHERE id = $1', [tutor.created_by_id]);
+      if (!owner?.email_verified_at) throw httpError(409, 'Este asesor todavía no confirma su correo. Intenta con otro.');
       const [open] = await q("SELECT 1 FROM bookings WHERE created_by_id = $1 AND tutor_id = $2 AND status = 'requested'", [userId, tutor.id]);
       if (open) throw httpError(409, 'Ya le enviaste una solicitud a este asesor. Espera su respuesta.');
     }

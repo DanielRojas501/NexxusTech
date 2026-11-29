@@ -92,6 +92,20 @@ describe('Fase 3: asesores por materia y profe', () => {
     assert.equal((await call('GET', '/api/tutors?subject_id=calculo-integral')).status, 400);
   });
 
+  it('un asesor sin correo verificado no aparece ni recibe solicitudes (su correo podría ser de otra persona)', async () => {
+    const t = await tutor('Asesor Sin Verificar', { professor_id: null });
+    await db.query('UPDATE users SET email_verified_at = NULL WHERE email = $1', [t.email]);
+    const list = await call('GET', '/api/tutors?subject_id=fisica-dinamica');
+    assert.ok(!list.body.some((x: { id: string }) => x.id === t.profileId));
+    const student = await register();
+    const before = mails.length;
+    const reply = await call('POST', '/api/entities/Booking', {
+      token: student.token, body: { tutor_id: t.profileId, subject: 'fisica-dinamica', date: futureDate(), hours: 1 },
+    });
+    assert.equal(reply.status, 409);
+    assert.equal(mails.length, before, 'no salió ningún correo');
+  });
+
   it('solo un asesor con perfil registra materias, y con un profe aprobado', async () => {
     const student = await register();
     const noProfile = await call('POST', '/api/tutor/courses', { token: student.token, body: { subject_id: 'fisica-dinamica' } });
