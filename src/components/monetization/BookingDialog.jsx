@@ -14,7 +14,8 @@ import Pills from '@/components/sims/Pills';
 import { api, getPublicConfig } from '@/api/apiClient';
 import { SUBJECTS } from '@/data/subjects';
 import { useAuth } from '@/lib/AuthContext';
-import { commissionOf, openStripeCheckout, todayKey } from '@/lib/monetization';
+import { bookingPrice, mxn, openStripeCheckout, todayKey } from '@/lib/monetization';
+import { Link } from 'react-router-dom';
 
 const HOURS = [
   { id: '1', label: '1 hora' },
@@ -35,6 +36,7 @@ export default function BookingDialog({ tutor, open, onClose, subjectId, convers
     setSent(null);
   }, [open]);
   const [date, setDate] = useState('');
+  const [time, setTime] = useState('');
   const [hours, setHours] = useState('1');
   const [subject, setSubject] = useState('');
   const [busy, setBusy] = useState(false);
@@ -44,15 +46,13 @@ export default function BookingDialog({ tutor, open, onClose, subjectId, convers
   const subjects = launchSubject
     ? [{ id: launchSubject.id, label: launchSubject.name }]
     : (tutor?.subjects_offered || []).map((s) => ({ id: s, label: s }));
-  const total = useMemo(() => {
-    const h = Number(hours) || 1;
-    return Math.round((tutor?.hourly_rate || 0) * h * 100) / 100;
-  }, [tutor, hours]);
-  const commission = commissionOf(total);
+  // Vista previa: el monto real lo calcula el servidor con la misma regla.
+  const price = useMemo(() => bookingPrice(tutor?.hourly_rate, Number(hours) || 1), [tutor, hours]);
+  const cannotPay = payments && !tutor?.payouts_enabled;
 
   const confirm = async () => {
-    if (!date) {
-      setError('Elige la fecha de la sesión.');
+    if (!date || (payments && !time)) {
+      setError(payments ? 'Elige la fecha y la hora de la sesión.' : 'Elige la fecha de la sesión.');
       return;
     }
     setBusy(true);
@@ -62,6 +62,7 @@ export default function BookingDialog({ tutor, open, onClose, subjectId, convers
         tutor_id: tutor.id,
         subject: subject || subjects[0]?.id || '',
         date,
+        ...(payments && { time }),
         hours: Number(hours),
         ...(conversationId && { conversation_id: conversationId }),
       });
@@ -106,14 +107,25 @@ export default function BookingDialog({ tutor, open, onClose, subjectId, convers
               <Label>Fecha</Label>
               <Input type="date" min={todayKey()} value={date} onChange={(e) => setDate(e.target.value)} />
             </div>
+            {payments && (
+              <div className="space-y-1.5">
+                <Label htmlFor="booking-time">Hora (Saltillo)</Label>
+                <Input id="booking-time" type="time" step={1800} value={time} onChange={(e) => setTime(e.target.value)} />
+              </div>
+            )}
             <div className="space-y-1.5">
               <Label>Duración</Label>
               <Pills options={HOURS} value={hours} onChange={setHours} />
             </div>
             <div className="rounded-xl border border-border bg-secondary/40 p-3 text-sm space-y-1">
-              <div className="flex justify-between"><span className="text-muted-foreground">Tarifa del asesor</span><span className="font-mono">${(total - commission).toFixed(2)}</span></div>
-              <div className="flex justify-between"><span className="text-muted-foreground">Comisión plataforma (15%)</span><span className="font-mono">${commission.toFixed(2)}</span></div>
-              <div className="flex justify-between font-semibold border-t border-border pt-1"><span>Total a pagar</span><span className="font-mono text-dorado-300">${total.toFixed(2)} MXN</span></div>
+              <div className="flex justify-between"><span className="text-muted-foreground">Tarifa del asesor (la recibe completa)</span><span className="font-mono">{mxn(price.tutorCents)}</span></div>
+              {/* Sin cobro en línea se paga directo al asesor: no hay cargo por servicio. */}
+              {payments && (
+                <>
+                  <div className="flex justify-between"><span className="text-muted-foreground">Cargo por servicio (15%)</span><span className="font-mono">{mxn(price.feeCents)}</span></div>
+                  <div className="flex justify-between font-semibold border-t border-border pt-1"><span>Total a pagar</span><span className="font-mono text-dorado-300">{mxn(price.totalCents)} MXN</span></div>
+                </>
+              )}
             </div>
             {error && <p className="text-xs text-destructive">{error}</p>}
             {sent ? (
@@ -124,13 +136,14 @@ export default function BookingDialog({ tutor, open, onClose, subjectId, convers
               </p>
             ) : (
               <>
-                <Button onClick={confirm} disabled={busy || payments === null} className="w-full">
+                {cannotPay && <p className="text-xs text-muted-foreground">Este asesor todavía no activa sus pagos en línea. Elige a otro o vuelve más tarde.</p>}
+                <Button onClick={confirm} disabled={busy || payments === null || cannotPay} className="w-full">
                   {busy ? <Loader2 className="w-4 h-4 mr-1.5 animate-spin" /> : <CalendarPlus className="w-4 h-4 mr-1.5" />}
                   {payments ? 'Pagar y confirmar sesión' : 'Enviar solicitud'}
                 </Button>
                 <p className="text-[11px] text-muted-foreground text-center">
                   {payments
-                    ? 'Pago seguro con Stripe · El asesor recibe el 85%'
+                    ? <>Pago protegido con Stripe: se le libera al asesor cuando se imparte la sesión. <Link to="/reembolsos" className="underline">Cancelación y reembolsos</Link></>
                     : 'El pago en línea llega pronto. Al enviar la solicitud compartimos tu correo con el asesor para que se pongan de acuerdo.'}
                 </p>
               </>

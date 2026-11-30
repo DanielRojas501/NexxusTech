@@ -31,7 +31,7 @@ const { createApp } = await import('../app.js');
 const { setAnthropicClient, leaksResult } = await import('../ai.js');
 const { db } = await import('../db.js');
 const { localToday } = await import('../store.js');
-const { FREE_DAILY_AI_PHOTOS } = await import('../pricing.js');
+const FREE_DAILY_AI_PHOTOS = (await import('../entitlements.js')).quotaFor('free').photos;
 
 // ---- Claude falso ----------------------------------------------------------
 type Output = { pasos_transcritos: string[]; paso_fallido: number | null; pista: string; resultado_final: string };
@@ -83,6 +83,8 @@ async function register(verified = true) {
     body: JSON.stringify({ email, password: 'Sup3rSecret!', accept_terms: true }),
   }).then((r) => r.json());
   if (verified) await db.query('UPDATE users SET email_verified_at = now() WHERE email = $1', [email]);
+  // Trial ya usado (Fase 4): así estas pruebas ven la cuota gratis de 3 fotos.
+  await db.query("UPDATE users SET trial_started_at = now() - interval '30 days', trial_ends_at = now() - interval '16 days' WHERE email = $1", [email]);
   return { token: reply.token as string, id: reply.user.id as string };
 }
 
@@ -234,6 +236,28 @@ describe('Fase 3: la pista', () => {
     assert.equal(await rate(alice.token), 200);
     const [row] = await db.query('SELECT helpful FROM ai_conversations WHERE id = $1', [photo.body.conversation_id]);
     assert.equal(row.helpful, true);
+  });
+});
+
+describe('Fase 4: trial de 14 días', () => {
+  it('la primera foto de una cuenta verificada arranca el trial (cuota Premium) una sola vez; al vencer vuelve a free', async () => {
+    const { token, id } = await register();
+    await db.query('UPDATE users SET trial_started_at = NULL, trial_ends_at = NULL WHERE id = $1', [id]);
+    const first = await upload(token, JPEG);
+    assert.equal(first.status, 200, first.raw);
+    assert.equal(first.body.remaining, 19, 'trial = Premium: 20 fotos al día');
+    const [user] = await db.query('SELECT extract(epoch FROM trial_ends_at - trial_started_at)::int AS span, trial_started_at FROM users WHERE id = $1', [id]);
+    assert.equal(user.span, 14 * 86400, '14 días exactos desde la primera foto');
+
+    const plan = await fetch(`${baseUrl}/api/me/plan`, { headers: { Authorization: `Bearer ${token}` } }).then((r) => r.json());
+    assert.equal(plan.plans['fisica-dinamica'].plan, 'trial');
+
+    // Día 15: sin intervención, vuelve a free y no se reinicia.
+    await db.query("UPDATE users SET trial_started_at = now() - interval '15 days', trial_ends_at = now() - interval '1 day' WHERE id = $1", [id]);
+    await db.query('UPDATE users SET ai_photos_today = 0 WHERE id = $1', [id]);
+    assert.equal((await upload(token, JPEG)).body.remaining, FREE_DAILY_AI_PHOTOS - 1);
+    const [after] = await db.query('SELECT trial_ends_at < now() AS over FROM users WHERE id = $1', [id]);
+    assert.equal(after.over, true, 'el trial es una sola vez por cuenta');
   });
 });
 

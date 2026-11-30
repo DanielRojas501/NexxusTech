@@ -5,15 +5,15 @@ import {
   AI_CALL_COST_CENTS,
   DAILY_XP_CAP,
   AI_PHOTO_COST_CENTS,
-  FREE_DAILY_AI_CALLS,
-  FREE_DAILY_AI_PHOTOS,
-  PREMIUM_DAILY_AI_CALLS,
-  PREMIUM_DAILY_AI_PHOTOS,
   MAX_HOURLY_RATE_MXN,
   MIN_HOURLY_RATE_MXN,
+  FULL_REFUND_NOTICE_MS,
+  LATE_CANCEL_REFUND_RATE,
+  PAYOUT_HOLD_MS,
   levelFromXp,
   priceBooking,
 } from './pricing.js';
+import { passWindow, planFor, quotaFor, trialWindow, type Plan, type PlanPurchase } from './entitlements.js';
 import { localDay, recordActivity, shiftDays, type StreakState } from '../src/lib/streakRules.js';
 
 // ---------------------------------------------------------------------------
@@ -35,7 +35,6 @@ export interface UserRecord {
   full_name: string;
   role: string;
   is_tutor: boolean;
-  subscription_status: 'free' | 'premium';
   xp_points: number;
   level: number;
   streak_days: number;
@@ -57,13 +56,14 @@ export interface UserRecord {
   /** Versión de credenciales: al cambiar la contraseña se incrementa y revoca todos los JWT previos. */
   token_version: number;
   stripe_customer_id: string | null;
-  stripe_subscription_id: string | null;
   stripe_event_at: number | null;
   email_verified_at: string | null;
   ai_calls_today: number;
   ai_calls_date: string | null;
   ai_photos_today: number;
   ai_photos_date: string | null;
+  trial_started_at: string | null;
+  trial_ends_at: string | null;
   created_date: string;
   updated_date: string;
 }
@@ -130,7 +130,6 @@ export function publicUser(user: UserRecord) {
     xp_diagnostic_awarded: _xpDiag,
     token_version: _tokenVersion,
     stripe_customer_id: _customer,
-    stripe_subscription_id: _subscription,
     stripe_event_at: _eventAt,
     ai_calls_today: _aiCalls,
     ai_calls_date: _aiDate,
@@ -215,42 +214,25 @@ export function awardXp(
   });
 }
 
-// ---- Suscripciones (alimentado por el webhook de Stripe) -------------------
-export function applySubscriptionState(
-  userId: string,
-  state: { entitled: boolean; customerId?: string; subscriptionId?: string; eventAt: number },
-): Promise<'applied' | 'stale' | 'ignored' | 'no_user'> {
-  return db.tx(async (q) => {
-    const user = await lockUser(q, userId);
-    if (!user) return 'no_user';
-    // Eventos fuera de orden: ignora los más antiguos que el último aplicado.
-    if (user.stripe_event_at != null && state.eventAt < user.stripe_event_at) return 'stale';
-    // Un evento de cancelación de una suscripción antigua no debe quitar la vigente.
-    if (
-      !state.entitled &&
-      state.subscriptionId &&
-      user.stripe_subscription_id &&
-      user.stripe_subscription_id !== state.subscriptionId
-    ) {
-      return 'ignored';
-    }
-    await updateColumns(q, 'users', user.id, {
-      subscription_status: state.entitled ? 'premium' : 'free',
-      stripe_event_at: state.eventAt,
-      ...(state.customerId && { stripe_customer_id: state.customerId }),
-      ...(state.subscriptionId &&
-        (state.entitled || !user.stripe_subscription_id) && { stripe_subscription_id: state.subscriptionId }),
-    });
-    return 'applied';
-  });
+// ---- Webhook de Stripe: idempotencia por event.id (B-3) --------------------
+/**
+ * Reclama el evento con un INSERT atómico: de dos entregas simultáneas solo una lo procesa. Si el
+ * proceso falla, releaseStripeEvent borra el reclamo para que el reintento de Stripe lo vuelva a hacer.
+ */
+export async function claimStripeEvent(eventId: string): Promise<boolean> {
+  return (await db.query('INSERT INTO stripe_events (event_id) VALUES ($1) ON CONFLICT DO NOTHING RETURNING event_id', [eventId])).length > 0;
 }
-
-export const hasProcessedStripeEvent = async (eventId: string) =>
-  (await db.query('SELECT 1 FROM stripe_events WHERE event_id = $1', [eventId])).length > 0;
-export async function markStripeEventProcessed(eventId: string): Promise<void> {
-  await db.query('INSERT INTO stripe_events (event_id) VALUES ($1) ON CONFLICT DO NOTHING', [eventId]);
+export async function releaseStripeEvent(eventId: string): Promise<void> {
+  await db.query('DELETE FROM stripe_events WHERE event_id = $1', [eventId]);
 }
-
+/** Guarda el Customer solo si no había uno; devuelve el que quedó. */
+export async function saveStripeCustomer(userId: string, customerId: string): Promise<string> {
+  const [row] = await db.query(
+    'UPDATE users SET stripe_customer_id = coalesce(stripe_customer_id, $2), updated_date = now() WHERE id = $1 RETURNING stripe_customer_id',
+    [userId, customerId],
+  );
+  return row.stripe_customer_id;
+}
 // ---- Tokens de restablecimiento -------------------------------------------
 const hashToken = (token: string) => createHash('sha256').update(token).digest('hex');
 
@@ -299,7 +281,7 @@ export function consumeEmailVerificationToken(token: string): Promise<boolean> {
 
 // ---- Profe Bot: cuota diaria por usuario y tope global de gasto (A-3) ------
 export type AiCallResult =
-  | { ok: true; remaining: number }
+  | { ok: true; remaining: number; plan: Plan }
   | { ok: false; reason: 'no_user' | 'unverified' | 'quota' | 'budget' };
 
 /**
@@ -309,17 +291,35 @@ export type AiCallResult =
  */
 export type AiKind = 'text' | 'photo';
 const AI_KINDS = {
-  text: { today: 'ai_calls_today', date: 'ai_calls_date', free: FREE_DAILY_AI_CALLS, premium: PREMIUM_DAILY_AI_CALLS, cost: AI_CALL_COST_CENTS },
-  photo: { today: 'ai_photos_today', date: 'ai_photos_date', free: FREE_DAILY_AI_PHOTOS, premium: PREMIUM_DAILY_AI_PHOTOS, cost: AI_PHOTO_COST_CENTS },
+  text: { today: 'ai_calls_today', date: 'ai_calls_date', quota: 'texts', cost: AI_CALL_COST_CENTS },
+  photo: { today: 'ai_photos_today', date: 'ai_photos_date', quota: 'photos', cost: AI_PHOTO_COST_CENTS },
 } as const;
 
-export function consumeAiCall(userId: string, today: string, kind: AiKind = 'text'): Promise<AiCallResult> {
+const activePurchases = async (q: Query, userId: string) =>
+  (await q("SELECT kind, subject_id, status, starts_at, ends_at FROM purchases WHERE user_id = $1 AND status = 'active' AND ends_at > now()", [
+    userId,
+  ])) as PlanPurchase[];
+
+/**
+ * `subjectId`: la materia de la foto (el Pase vale solo en la suya). La primera foto de una cuenta
+ * verificada sin plan de pago arranca el trial de 14 días, una sola vez.
+ */
+export function consumeAiCall(userId: string, today: string, kind: AiKind = 'text', subjectId: string | null = null): Promise<AiCallResult> {
   const k = AI_KINDS[kind];
   return db.tx(async (q) => {
-    const user = await lockUser(q, userId);
+    let user = await lockUser(q, userId);
     if (!user) return { ok: false, reason: 'no_user' };
     if (!user.email_verified_at) return { ok: false, reason: 'unverified' };
-    const limit = user.subscription_status === 'premium' ? k.premium : k.free;
+    const purchases = await activePurchases(q, user.id);
+    let plan = planFor(user, purchases, subjectId);
+    if (kind === 'photo' && plan === 'free' && !user.trial_started_at) {
+      const trial = trialWindow();
+      user = { ...user, trial_started_at: trial.starts.toISOString(), trial_ends_at: trial.ends.toISOString() };
+      await updateColumns(q, 'users', user.id, { trial_started_at: user.trial_started_at, trial_ends_at: user.trial_ends_at });
+      plan = planFor(user, purchases, subjectId);
+    }
+    // ponytail: un solo contador de fotos al día; el límite cambia según el plan de la materia de cada foto.
+    const limit = quotaFor(plan)[k.quota];
     const used = user[k.date] === today ? user[k.today] : 0;
     if (used >= limit) return { ok: false, reason: 'quota' };
     // El UPSERT también bloquea la fila del día: el tope global no se rebasa con usuarios en paralelo.
@@ -330,7 +330,7 @@ export function consumeAiCall(userId: string, today: string, kind: AiKind = 'tex
     if (day.cost_cents + k.cost > config.ai.dailyBudgetCents) return { ok: false, reason: 'budget' };
     await q('UPDATE ai_usage_daily SET calls = calls + 1, cost_cents = cost_cents + $2 WHERE day = $1', [today, k.cost]);
     await updateColumns(q, 'users', user.id, { [k.today]: used + 1, [k.date]: today });
-    return { ok: true, remaining: limit - used - 1 };
+    return { ok: true, remaining: limit - used - 1, plan };
   });
 }
 
@@ -686,7 +686,7 @@ export function moderate(adminId: string, input: ModerationInput): Promise<boole
 // ---- Asesores por materia y profe (Fase 3) ---------------------------------
 /** Columnas públicas de un asesor: nunca su usuario ni su correo. */
 const TUTOR_PUBLIC = `t.id, t.full_name, t.bio, t.credential, t.subjects_offered, t.hourly_rate, t.photo_url,
-  t.verified, t.sponsored, t.total_sessions, t.rating`;
+  t.verified, t.sponsored, t.total_sessions, t.rating, t.payouts_enabled`;
 
 /**
  * Asesores para una materia, primero quien la llevó con ese profe, luego quien la llevó con otro.
@@ -758,9 +758,10 @@ export function removeTutorCourse(userId: string, subjectId: string): Promise<vo
  */
 export async function listTutorBookings(userId: string): Promise<Row[]> {
   return db.query(
-    `SELECT b.id, b.subject, b.date, b.hours, b.total_amount, b.status, b.created_date, u.email AS student_email
+    `SELECT b.id, b.subject, b.date, b.hours, b.total_amount, b.tutor_payout_cents, b.scheduled_at, b.status, b.created_date,
+       u.email AS student_email
      FROM bookings b JOIN tutor_profiles t ON t.id = b.tutor_id JOIN users u ON u.id = b.created_by_id
-     WHERE t.created_by_id = $1 AND b.status IN ('requested', 'confirmed')
+     WHERE t.created_by_id = $1 AND b.status IN ('requested', 'confirmed', 'completed', 'paid_out')
      ORDER BY b.date, b.created_date LIMIT 200`,
     [userId],
   );
@@ -825,13 +826,14 @@ export async function saveMyCourse(userId: string, input: { subject_id: string; 
 // ---------------------------------------------------------------------------
 /** Columnas de autoría que nunca salen en las entidades de lectura pública. */
 const AUTHOR_FIELDS = new Set(['created_by', 'created_by_id', 'created_by_name']);
+const PUBLIC_HIDDEN = new Set([...AUTHOR_FIELDS, 'stripe_account_id']);
 
 /**
  * Columnas vacías (NULL) se omiten, como en el JSON anterior; el correo del autor ni se guarda.
  * En las entidades públicas (Cátedra, Asesores) tampoco sale quién es el autor.
  */
 export function toClientRecord(record: RecordData, entity: string) {
-  const hidden = publicReadEntities.has(entity) ? AUTHOR_FIELDS : new Set(['created_by']);
+  const hidden = publicReadEntities.has(entity) ? PUBLIC_HIDDEN : new Set(['created_by']);
   return Object.fromEntries(Object.entries(record).filter(([key, value]) => value !== null && !hidden.has(key)));
 }
 
@@ -852,14 +854,14 @@ export async function listEntities(
   for (const [key, value] of filters) {
     if (
       BLOCKED_FILTER_KEYS.has(key) ||
-      (publicReadEntities.has(entity) && AUTHOR_FIELDS.has(key)) ||
+      (publicReadEntities.has(entity) && PUBLIC_HIDDEN.has(key)) ||
       !['string', 'number', 'boolean'].includes(typeof value)
     ) {
       throw httpError(400, 'Filtro de consulta no permitido.');
     }
   }
   const sortField = sort?.replace(/^-/, '') ?? '';
-  if (sort && (!SORT_FIELD.test(sort) || sortField === 'created_by' || (publicReadEntities.has(entity) && AUTHOR_FIELDS.has(sortField)))) {
+  if (sort && (!SORT_FIELD.test(sort) || sortField === 'created_by' || (publicReadEntities.has(entity) && PUBLIC_HIDDEN.has(sortField)))) {
     throw httpError(400, 'Orden no permitido.');
   }
 
@@ -970,7 +972,7 @@ export function createDiagnosticResult(userId: string, data: Record<string, unkn
 /** Reserva: el precio, la comisión y el estado los calcula el servidor. */
 export function createBooking(
   userId: string,
-  input: { tutor_id: string; subject?: string; date: string; hours: number; conversation_id?: string },
+  input: { tutor_id: string; subject?: string; date: string; time?: string; hours: number; conversation_id?: string },
 ): Promise<RecordData> {
   return db.tx(async (q) => {
     // El bloqueo del alumno serializa sus reservas: el tope de pendientes no se puede rebasar en paralelo.
@@ -1023,6 +1025,17 @@ export function createBooking(
       if (open) throw httpError(409, 'Ya le enviaste una solicitud a este asesor. Espera su respuesta.');
     }
 
+    let scheduledAt: string | null = null;
+    if (config.bookingPaymentsEnabled) {
+      // Sin cuenta de Connect lista, el cobro no tendría a dónde transferirse.
+      if (!tutor.stripe_account_id || !tutor.payouts_enabled) {
+        throw httpError(409, 'Este asesor todavía no puede recibir pagos en línea. Intenta con otro.');
+      }
+      if (!input.time) throw httpError(400, 'Elige la hora de la sesión.');
+      scheduledAt = sessionStart(input.date, input.time).toISOString();
+      if (Date.parse(scheduledAt) <= Date.now()) throw httpError(400, 'La sesión debe ser en el futuro.');
+    }
+
     const price = priceBooking(rate, input.hours);
     return insertRecord(q, 'Booking', userId, {
       tutor_id: input.tutor_id,
@@ -1032,6 +1045,9 @@ export function createBooking(
       hours: input.hours,
       total_amount: price.totalAmount,
       platform_commission: price.platformCommission,
+      service_fee_cents: price.serviceFeeCents,
+      tutor_payout_cents: price.tutorPayoutCents,
+      scheduled_at: scheduledAt,
       // Sin cobro en la plataforma (Fase 3), la reserva es una solicitud: el asesor la recibe por correo.
       status: config.bookingPaymentsEnabled ? 'pending' : 'requested',
       conversation_id: conversationId,
@@ -1043,6 +1059,8 @@ const PROTECTED_FIELDS = new Set([
   'id', 'created_by_id', 'created_by', 'created_by_name', 'created_date', 'updated_date',
   'status', 'stripe_session_id', 'checkout_expires_at', 'verified', 'sponsored', 'rating', 'total_sessions',
   'total_amount', 'platform_commission', 'tutor_id', 'tutor_name', 'conversation_id',
+  'scheduled_at', 'service_fee_cents', 'tutor_payout_cents', 'refund_cents', 'stripe_payment_intent_id',
+  'stripe_transfer_id', 'completed_at', 'cancelled_at', 'stripe_account_id', 'payouts_enabled',
 ]);
 
 async function lockOwned(q: Query, table: string, id: string, userId: string) {
@@ -1069,6 +1087,12 @@ export function updateRecord(
     const safe = Object.fromEntries(
       Object.entries(data).filter(([field, value]) => !PROTECTED_FIELDS.has(field) && columnType(table, field) && value !== undefined),
     );
+    if (entity === 'Booking' && typeof safe.date === 'string' && record.scheduled_at) {
+      // Cambiar el día conserva la hora de la sesión.
+      // Solo llega aquí sin pago (pending/requested: el chequeo de arriba bloquea lo pagado o en pago).
+      safe.scheduled_at = new Date(Date.parse(record.scheduled_at) + (Date.parse(safe.date) - Date.parse(record.date))).toISOString();
+      if (Date.parse(safe.scheduled_at as string) <= Date.now()) throw httpError(400, 'La sesión debe ser en el futuro.');
+    }
     return (await updateColumns(q, table, id, safe)) as RecordData;
   });
 }
@@ -1125,6 +1149,7 @@ export function confirmBookingPayment(
   userId: string,
   stripeSessionId: string,
   paidCents: number,
+  paymentIntentId: string | null,
 ): Promise<BookingPaymentResult> {
   return db.tx(async (q) => {
     const record = await lockOwned(q, 'bookings', id, userId);
@@ -1135,9 +1160,228 @@ export function confirmBookingPayment(
     // Un pago de una sesión que no es la vigente (otra pestaña, una sesión vieja) no confirma: se reembolsa.
     if (record.stripe_session_id && record.stripe_session_id !== stripeSessionId) return 'not_found';
     if (paidCents !== Math.round(Number(record.total_amount) * 100)) return 'amount_mismatch';
-    await updateColumns(q, 'bookings', id, { status: 'confirmed', stripe_session_id: stripeSessionId });
+    await updateColumns(q, 'bookings', id, { status: 'confirmed', stripe_session_id: stripeSessionId, stripe_payment_intent_id: paymentIntentId });
     return 'confirmed';
   });
+}
+// ---------------------------------------------------------------------------
+// Asesorías con pago (Fase 4): Connect, impartida → pago al asesor, cancelación con reembolso
+//   Cada paso que mueve dinero primero "reclama" el cambio de estado con un UPDATE condicional
+//   (solo una petición gana) y después habla con Stripe con una llave de idempotencia. Si Stripe
+//   falla, el estado se revierte y el siguiente intento repite la misma llave.
+// ---------------------------------------------------------------------------
+/** Inicio de la sesión: día y hora en Saltillo. */
+export function sessionStart(date: string, time: string): Date {
+  // ponytail: UTC-6 fijo (México quitó el horario de verano en 2022); usa Intl si cambia.
+  return new Date(`${date}T${time}:00-06:00`);
+}
+
+type ConnectInfo = { id: string; stripe_account_id: string | null; payouts_enabled: boolean; email: string };
+export async function tutorConnectInfo(userId: string): Promise<ConnectInfo | null> {
+  const [row] = await db.query(
+    `SELECT t.id, t.stripe_account_id, t.payouts_enabled, u.email FROM tutor_profiles t JOIN users u ON u.id = t.created_by_id
+     WHERE t.created_by_id = $1`,
+    [userId],
+  );
+  return (row as ConnectInfo | undefined) ?? null;
+}
+/** Guarda la cuenta de Connect solo si el perfil no tenía una (dos clics no dejan dos). */
+export async function saveTutorAccount(tutorId: string, accountId: string): Promise<string> {
+  const [row] = await db.query(
+    'UPDATE tutor_profiles SET stripe_account_id = coalesce(stripe_account_id, $2), updated_date = now() WHERE id = $1 RETURNING stripe_account_id',
+    [tutorId, accountId],
+  );
+  return row.stripe_account_id;
+}
+export async function setTutorPayouts(accountId: string, enabled: boolean): Promise<void> {
+  await db.query('UPDATE tutor_profiles SET payouts_enabled = $2, updated_date = now() WHERE stripe_account_id = $1', [accountId, enabled]);
+}
+
+/** El asesor marca la sesión como impartida; solo una vez empezada. */
+export async function markBookingCompleted(tutorUserId: string, bookingId: string): Promise<boolean> {
+  if (!UUID.test(bookingId)) return false;
+  const rows = await db.query(
+    `UPDATE bookings b SET status = 'completed', completed_at = now(), updated_date = now() FROM tutor_profiles t
+     WHERE b.id = $1 AND b.tutor_id = t.id AND t.created_by_id = $2 AND b.status = 'confirmed' AND b.scheduled_at <= now()
+     RETURNING b.id`,
+    [bookingId, tutorUserId],
+  );
+  return rows.length > 0;
+}
+
+export type PayoutClaim = { id: string; amountCents: number; paymentIntentId: string; accountId: string };
+
+/**
+ * Reclama el pago al asesor: lo confirma el alumno (`studentId`) o pasaron 24 h desde "impartida".
+ * El estado pasa a `paid_out` ANTES de transferir; si la transferencia falla, revertPayout lo regresa.
+ */
+export async function claimPayout(bookingId: string, studentId?: string): Promise<PayoutClaim | null> {
+  if (!UUID.test(bookingId)) return null;
+  const [row] = await db.query(
+    `UPDATE bookings b SET status = 'paid_out', updated_date = now() FROM tutor_profiles t
+     WHERE b.id = $1 AND t.id = b.tutor_id AND b.status = 'completed' AND t.stripe_account_id IS NOT NULL
+       AND b.stripe_payment_intent_id IS NOT NULL
+       AND (b.created_by_id = $2::uuid OR b.completed_at <= now() - $3 * interval '1 millisecond')
+     RETURNING b.id, b.tutor_payout_cents, b.stripe_payment_intent_id, t.stripe_account_id`,
+    [bookingId, studentId ?? null, PAYOUT_HOLD_MS],
+  );
+  return row
+    ? { id: row.id, amountCents: row.tutor_payout_cents, paymentIntentId: row.stripe_payment_intent_id, accountId: row.stripe_account_id }
+    : null;
+}
+export async function savePayoutTransfer(bookingId: string, transferId: string): Promise<void> {
+  await db.query('UPDATE bookings SET stripe_transfer_id = $2, updated_date = now() WHERE id = $1', [bookingId, transferId]);
+}
+export async function revertPayout(bookingId: string): Promise<void> {
+  await db.query(
+    "UPDATE bookings SET status = 'completed', updated_date = now() WHERE id = $1 AND status = 'paid_out' AND stripe_transfer_id IS NULL",
+    [bookingId],
+  );
+}
+/** Sesiones impartidas cuyo plazo de 24 h ya pasó. */
+export async function duePayouts(): Promise<string[]> {
+  const rows = await db.query(
+    "SELECT id FROM bookings WHERE status = 'completed' AND completed_at <= now() - $1 * interval '1 millisecond' LIMIT 100",
+    [PAYOUT_HOLD_MS],
+  );
+  return rows.map((r) => r.id as string);
+}
+
+export type CancelClaim = { id: string; refundCents: number; payoutCents: number; paymentIntentId: string; accountId: string | null };
+
+/**
+ * Cancela una asesoría pagada antes de que empiece (decisión 8). Si cancela el asesor: reembolso
+ * completo. El alumno con ≥ 12 h: completo; con menos: 50 %, y el asesor recibe la mitad de su tarifa.
+ */
+export function claimCancellation(bookingId: string, userId: string): Promise<CancelClaim | null> {
+  if (!UUID.test(bookingId)) return Promise.resolve(null);
+  return db.tx(async (q) => {
+    const [b] = await q(
+      `SELECT b.*, t.created_by_id AS tutor_user_id, t.stripe_account_id FROM bookings b JOIN tutor_profiles t ON t.id = b.tutor_id
+       WHERE b.id = $1 FOR UPDATE OF b`,
+      [bookingId],
+    );
+    const byStudent = b?.created_by_id === userId;
+    if (!b || (!byStudent && b.tutor_user_id !== userId)) return null;
+    if (b.status !== 'confirmed' || !b.stripe_payment_intent_id) {
+      throw httpError(409, 'Solo se puede cancelar una asesoría pagada que aún no se imparte.');
+    }
+    const startsIn = Date.parse(b.scheduled_at) - Date.now();
+    if (startsIn <= 0) throw httpError(409, 'La sesión ya empezó; si hubo un problema, escríbenos.');
+    const totalCents = Math.round(Number(b.total_amount) * 100);
+    const full = !byStudent || startsIn >= FULL_REFUND_NOTICE_MS;
+    const refundCents = full ? totalCents : Math.round(totalCents * LATE_CANCEL_REFUND_RATE);
+    const payoutCents = full ? 0 : Math.round(b.tutor_payout_cents * LATE_CANCEL_REFUND_RATE);
+    await updateColumns(q, 'bookings', b.id, { status: 'cancelled', cancelled_at: new Date().toISOString(), refund_cents: refundCents });
+    return { id: b.id, refundCents, payoutCents, paymentIntentId: b.stripe_payment_intent_id, accountId: b.stripe_account_id };
+  });
+}
+export async function revertCancellation(bookingId: string): Promise<void> {
+  await db.query(
+    "UPDATE bookings SET status = 'confirmed', cancelled_at = NULL, refund_cents = NULL, updated_date = now() WHERE id = $1 AND status = 'cancelled'",
+    [bookingId],
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Pase de Parcial y Premium semestral (Fase 4): pagos únicos, sin suscripción
+// ---------------------------------------------------------------------------
+export type PurchaseKind = 'pass' | 'semester';
+
+/** ¿Ya tiene ese acceso? Un semestral vigente cubre todo; un pase, su materia. */
+export async function coveringPurchase(userId: string, kind: PurchaseKind, subjectId: string | null): Promise<boolean> {
+  const rows = await db.query(
+    `SELECT 1 FROM purchases WHERE user_id = $1 AND status = 'active' AND ends_at > now()
+       AND (kind = 'semester' OR ($2 = 'pass' AND subject_id = $3))`,
+    [userId, kind, subjectId],
+  );
+  return rows.length > 0;
+}
+
+/** La compra en pago de ese producto (crea una si no hay). Hay a lo más una, por el índice único. */
+export async function openPurchase(
+  userId: string,
+  input: { kind: PurchaseKind; subjectId: string | null; amountCents: number; endsAt: Date },
+): Promise<Row> {
+  const [created] = await db.query(
+    `INSERT INTO purchases (user_id, kind, subject_id, starts_at, ends_at, amount_cents) VALUES ($1, $2, $3, now(), $4, $5)
+     ON CONFLICT (user_id, kind, coalesce(subject_id, '')) WHERE status = 'awaiting_payment' DO NOTHING RETURNING *`,
+    [userId, input.kind, input.subjectId, input.endsAt.toISOString(), input.amountCents],
+  );
+  if (created) return created;
+  const [open] = await db.query(
+    "SELECT * FROM purchases WHERE user_id = $1 AND kind = $2 AND subject_id IS NOT DISTINCT FROM $3 AND status = 'awaiting_payment'",
+    [userId, input.kind, input.subjectId],
+  );
+  return open;
+}
+
+/** Compare-and-set de la sesión, como attachCheckoutSession: si otro clic ya ligó una, no se pisa. */
+export async function attachPurchaseSession(
+  purchaseId: string,
+  expectedSessionId: string | null,
+  session: { id: string; expiresAt: number; amountCents: number; endsAt: Date },
+): Promise<boolean> {
+  const rows = await db.query(
+    `UPDATE purchases SET stripe_session_id = $3, checkout_expires_at = $4, amount_cents = $5, ends_at = $6
+     WHERE id = $1 AND status = 'awaiting_payment' AND stripe_session_id IS NOT DISTINCT FROM $2::text RETURNING id`,
+    [purchaseId, expectedSessionId, session.id, new Date(session.expiresAt).toISOString(), session.amountCents, session.endsAt.toISOString()],
+  );
+  return rows.length > 0;
+}
+
+export type PurchaseResult = 'activated' | 'already_active' | 'not_found' | 'amount_mismatch' | 'expired';
+
+/** Acredita el pago. Solo se llama con el dinero recibido (`paid`), nunca con un SPEI pendiente. */
+export function activatePurchase(
+  purchaseId: string,
+  userId: string,
+  stripeSessionId: string,
+  paidCents: number,
+  paymentIntentId: string | null,
+): Promise<PurchaseResult> {
+  if (!UUID.test(purchaseId) || !UUID.test(userId)) return Promise.resolve('not_found');
+  return db.tx(async (q) => {
+    const [p] = await q('SELECT * FROM purchases WHERE id = $1 AND user_id = $2 FOR UPDATE', [purchaseId, userId]);
+    if (!p || p.stripe_session_id !== stripeSessionId) return 'not_found';
+    if (p.status === 'active') return 'already_active';
+    // `failed` también: una transferencia que llega después de darse por perdida se respeta.
+    if (!['awaiting_payment', 'failed'].includes(p.status)) return 'not_found';
+    if (paidCents !== p.amount_cents) return 'amount_mismatch';
+    const span = p.kind === 'pass' ? passWindow() : { starts: new Date(), ends: new Date(p.ends_at) };
+    if (span.ends.getTime() <= span.starts.getTime()) return 'expired';
+    await q("UPDATE purchases SET status = 'active', starts_at = $2, ends_at = $3, stripe_payment_intent_id = $4 WHERE id = $1", [
+      p.id, span.starts.toISOString(), span.ends.toISOString(), paymentIntentId,
+    ]);
+    return 'activated';
+  });
+}
+
+/** La sesión venció o la transferencia falló: la compra queda `failed` y se puede volver a intentar. */
+export async function failPurchaseCheckout(stripeSessionId: string): Promise<void> {
+  await db.query("UPDATE purchases SET status = 'failed' WHERE stripe_session_id = $1 AND status = 'awaiting_payment'", [stripeSessionId]);
+}
+
+/** Reembolso completo o contracargo: se revoca el acceso o se congela el pago al asesor. */
+export async function revokeByPaymentIntent(paymentIntentId: string, status: 'refunded' | 'disputed'): Promise<void> {
+  const bookingFrom = status === 'disputed' ? "'confirmed', 'completed', 'paid_out', 'cancelled'" : "'confirmed', 'completed'";
+  await db.tx(async (q) => {
+    await q("UPDATE purchases SET status = $2 WHERE stripe_payment_intent_id = $1 AND status IN ('active', 'expired')", [paymentIntentId, status]);
+    await q(`UPDATE bookings SET status = $2, updated_date = now() WHERE stripe_payment_intent_id = $1 AND status IN (${bookingFrom})`, [
+      paymentIntentId, status,
+    ]);
+  });
+}
+
+/** Lo que ve el alumno de su plan: el trial y las compras vigentes o en pago. */
+export async function planSummary(userId: string): Promise<{ trial_ends_at: string | null; purchases: Row[] }> {
+  const [user] = await db.query('SELECT trial_ends_at FROM users WHERE id = $1', [userId]);
+  const purchases = await db.query(
+    `SELECT id, kind, subject_id, status, starts_at, ends_at, amount_cents FROM purchases
+     WHERE user_id = $1 AND status IN ('active', 'awaiting_payment') AND ends_at > now() ORDER BY ends_at`,
+    [userId],
+  );
+  return { trial_ends_at: user?.trial_ends_at ?? null, purchases };
 }
 
 export function removeRecord(entity: string, id: string, userId: string): Promise<boolean> {
@@ -1154,10 +1398,11 @@ export function removeRecord(entity: string, id: string, userId: string): Promis
     if (entity === 'TutorProfile') {
       // Con reservas pagadas o en pago, borrar el perfil dejaría al alumno sin a quién reclamar (C-1, M-8).
       const [{ active }] = await q(
-        "SELECT count(*)::int AS active FROM bookings WHERE tutor_id = $1 AND status IN ('confirmed', 'awaiting_payment')",
+        "SELECT count(*)::int AS active FROM bookings WHERE tutor_id = $1 AND status NOT IN ('pending', 'requested', 'declined')",
         [id],
       );
-      if (active > 0) throw httpError(409, 'Tienes asesorías pagadas o en pago; no puedes borrar tu perfil todavía.');
+      // ponytail: con historial de cobros el perfil no se borra (la FK es RESTRICT); borrado lógico si hace falta.
+      if (active > 0) throw httpError(409, 'Tu perfil tiene asesorías cobradas o en pago; escríbenos para darlo de baja.');
       // Lo que no tiene dinero de por medio (solicitudes, rechazadas, sin pagar) se va con el perfil (la FK es RESTRICT).
       await q("DELETE FROM bookings WHERE tutor_id = $1 AND status IN ('pending', 'requested', 'declined')", [id]);
     }

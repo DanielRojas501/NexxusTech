@@ -17,6 +17,7 @@ process.env.BOOKING_PAYMENTS_ENABLED = 'true';
 
 const { createApp } = await import('../app.js');
 const { setStripeClient } = await import('../stripeService.js');
+const { db } = await import('../db.js');
 
 // ---- Stripe falso ----------------------------------------------------------
 interface FakeSession { id: string; url: string; status: 'open' | 'complete' | 'expired'; expires_at: number; metadata: Record<string, string>; amount_total: number }
@@ -91,8 +92,9 @@ const futureDate = () => new Date(Date.now() + 7 * 864e5).toISOString().slice(0,
 async function newBooking(rate = 300) {
   const tutor = await register();
   const profile = await call('POST', '/api/entities/TutorProfile', tutor.token, { full_name: 'Ing. Prueba', subjects_offered: ['calculo'], hourly_rate: rate });
+  await db.query("UPDATE tutor_profiles SET stripe_account_id = 'acct_' || id, payouts_enabled = true WHERE id = $1", [profile.body.id]);
   const student = await register();
-  const booking = await call('POST', '/api/entities/Booking', student.token, { tutor_id: profile.body.id, date: futureDate(), hours: 1 });
+  const booking = await call('POST', '/api/entities/Booking', student.token, { tutor_id: profile.body.id, date: futureDate(), time: '10:00', hours: 1 });
   assert.equal(booking.status, 201);
   return { student, booking: booking.body as { id: string; total_amount: number } };
 }

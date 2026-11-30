@@ -165,11 +165,23 @@ const tutors = {
   removeCourse: (subjectId) => request(`/tutor/courses/${encodeURIComponent(subjectId)}`, { method: 'DELETE' }),
   myRequests: () => request('/tutor/bookings'),
   decline: (id) => request(`/tutor/bookings/${encodeURIComponent(id)}/decline`, { method: 'POST', body: {} }),
+  complete: (id) => request(`/tutor/bookings/${encodeURIComponent(id)}/complete`, { method: 'POST', body: {} }),
+  // Stripe Connect: alta de la cuenta del asesor y su estado.
+  connect: () => request('/tutor/connect', { method: 'POST', body: {} }),
+  connectStatus: () => request('/tutor/connect'),
+};
+
+/** Fase 4: planes (trial, Pase de Parcial, Premium semestral) y acciones del alumno sobre sus asesorías. */
+const billing = {
+  pricing: () => request('/pricing'),
+  myPlan: () => request('/me/plan'),
+  confirmBooking: (id) => request(`/bookings/${encodeURIComponent(id)}/confirm`, { method: 'POST', body: {} }),
+  cancelBooking: (id) => request(`/bookings/${encodeURIComponent(id)}/cancel`, { method: 'POST', body: {} }),
 };
 
 export const getPublicConfig = () => request('/config');
 
-export const api = { auth, entities, functions, catedra, stuck, tutors };
+export const api = { auth, entities, functions, catedra, stuck, tutors, billing };
 
 export async function invokeBackendFunction(name, payload) {
   return functions.invoke(name, payload);

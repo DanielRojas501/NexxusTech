@@ -55,7 +55,8 @@ export const profileUpdateSchema = z
 // Pagos: el cliente solo indica QUÉ quiere comprar; precios y montos los fija el servidor.
 // ---------------------------------------------------------------------------
 export const checkoutSchema = z.discriminatedUnion('kind', [
-  z.object({ kind: z.literal('premium'), interval: z.enum(['monthly', 'annual']).default('monthly') }),
+  z.object({ kind: z.literal('pass'), subject_id: z.enum(LAUNCH_SUBJECT_IDS) }),
+  z.object({ kind: z.literal('semester') }),
   z.object({ kind: z.literal('booking'), booking_id: z.string().trim().min(1).max(64) }),
 ]);
 export const verifySessionSchema = z.object({
@@ -103,6 +104,7 @@ export const bookingCreateSchema = z.object({
   tutor_id: shortId,
   subject: z.string().trim().max(64).optional(),
   date: isoDate,
+  time: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'Hora inválida (HH:MM).').optional(), // obligatoria con pago
   hours: hoursSchema.default(1),
   conversation_id: z.string().uuid().optional(), // la pista de "Me atoré" de la que viene la solicitud
 });

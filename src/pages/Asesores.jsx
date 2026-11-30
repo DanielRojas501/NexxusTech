@@ -4,7 +4,6 @@ import Pills from '@/components/sims/Pills';
 import TutorCard from '@/components/asesores/TutorCard';
 import ApplyTutorDialog from '@/components/asesores/ApplyTutorDialog';
 import BookingDialog from '@/components/monetization/BookingDialog';
-import CheckoutSuccess from '@/components/monetization/CheckoutSuccess';
 import { api, getPublicConfig } from '@/api/apiClient';
 import { useAuth } from '@/lib/AuthContext';
 import { Button } from '@/components/ui/button';
@@ -21,7 +20,11 @@ const STATUS_LABEL = {
   awaiting_payment: 'Pago en curso',
   pending: 'Por pagar',
   confirmed: 'Confirmada',
-  completed: 'Completada',
+  completed: 'Impartida',
+  paid_out: 'Completada',
+  cancelled: 'Cancelada',
+  refunded: 'Reembolsada',
+  disputed: 'En aclaración',
 };
 
 // Desde "Me atoré" se llega con ?subject=<materia>&professor=<profe>&conversation=<pista>.
@@ -47,6 +50,21 @@ export default function Asesores() {
   const [bookings, setBookings] = useState([]);
   const [bookingTutor, setBookingTutor] = useState(null);
   const [applyOpen, setApplyOpen] = useState(false);
+  const [actionError, setActionError] = useState('');
+
+  /** Cancelar (reembolso según la política) o confirmar que se impartió (libera el pago al asesor). */
+  const act = async (booking, action) => {
+    setActionError('');
+    if (action === 'cancel' && !window.confirm('¿Cancelar la asesoría? El reembolso sigue la política de cancelación.')) return;
+    try {
+      if (action === 'cancel') await api.billing.cancelBooking(booking.id);
+      else await api.billing.confirmBooking(booking.id);
+      const status = action === 'cancel' ? 'cancelled' : 'paid_out';
+      setBookings((list) => list.map((b) => (b.id === booking.id ? { ...b, status } : b)));
+    } catch (e) {
+      setActionError(e.message || 'No se pudo completar la acción.');
+    }
+  };
 
   useEffect(() => {
     let cancelled = false;
@@ -89,7 +107,6 @@ export default function Asesores() {
 
   return (
     <div className="space-y-10">
-      <CheckoutSuccess />
       <section className="space-y-6">
         <div className="flex flex-wrap items-end justify-between gap-4">
           <div>
@@ -98,7 +115,7 @@ export default function Asesores() {
             <p className="text-muted-foreground mt-2 max-w-2xl">
               Encuentra a alguien que ya pasó la materia, de preferencia con tu profe.{' '}
               {payments
-                ? 'El pago se procesa con Stripe y la plataforma retiene el 15 % de comisión.'
+                ? 'Pagas en línea con Stripe: el asesor recibe su tarifa completa y tú pagas un cargo por servicio del 15 %.'
                 : 'Por ahora envías una solicitud y se ponen de acuerdo por correo; el pago en línea llega pronto.'}
             </p>
           </div>
@@ -146,15 +163,26 @@ export default function Asesores() {
       {bookings.length > 0 && (
         <section className="space-y-4">
           <h2 className="text-2xl font-bold">Mis asesorías</h2>
+          {actionError && <p className="text-sm text-destructive">{actionError}</p>}
           <div className="space-y-2">
             {bookings.map((b) => (
               <div key={b.id} className="panel p-4 flex flex-wrap items-center justify-between gap-3 text-sm">
                 <div>
                   <div className="font-semibold">{b.tutor_name} · {SUBJECTS.find((s) => s.id === b.subject)?.name || b.subject}</div>
                   <div className="text-xs text-muted-foreground font-mono">
-                    {b.date} · {b.hours} h · ${Number(b.total_amount).toFixed(2)} MXN
+                    {b.scheduled_at
+                      ? new Date(b.scheduled_at).toLocaleString('es-MX', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'America/Monterrey' })
+                      : b.date} · {b.hours} h · ${Number(b.total_amount).toFixed(2)} MXN
+                    {b.status === 'completed' && ' · El asesor la marcó como impartida; si no fue así, escríbenos antes de 24 h.'}
                   </div>
                 </div>
+                <div className="flex items-center gap-2">
+                {b.status === 'confirmed' && b.stripe_payment_intent_id && (
+                  <Button size="sm" variant="ghost" onClick={() => act(b, 'cancel')}>Cancelar</Button>
+                )}
+                {b.status === 'completed' && (
+                  <Button size="sm" onClick={() => act(b, 'confirm')}>Sí, se impartió</Button>
+                )}
                 <Badge
                   variant="outline"
                   className={
@@ -167,6 +195,7 @@ export default function Asesores() {
                 >
                   {STATUS_LABEL[b.status] || b.status}
                 </Badge>
+                </div>
               </div>
             ))}
           </div>

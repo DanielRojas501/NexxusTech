@@ -16,6 +16,7 @@ const LINKS = [
   { to: '/examen', label: 'Examen', icon: Timer },
   { to: '/catedra', label: 'Cátedra', icon: GraduationCap },
   { to: '/asesores', label: 'Asesores', icon: Users },
+  { to: '/planes', label: 'Planes', icon: Sparkles },
 ];
 
 export default function AppLayout() {

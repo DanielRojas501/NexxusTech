@@ -21,6 +21,8 @@ const VerifyEmail = lazy(() => import('@/pages/VerifyEmail'));
 const Landing = lazy(() => import('@/pages/Landing'));
 const Privacidad = lazy(() => import('@/pages/Privacidad'));
 const Terminos = lazy(() => import('@/pages/Terminos'));
+const Reembolsos = lazy(() => import('@/pages/Reembolsos'));
+const Planes = lazy(() => import('@/pages/Planes'));
 const Dashboard = lazy(() => import('@/pages/Dashboard'));
 const Subject = lazy(() => import('@/pages/Subject'));
 const Lab = lazy(() => import('@/pages/Lab'));
@@ -70,6 +72,7 @@ const AuthenticatedApp = () => {
       <Route path="/verificar-correo" element={<VerifyEmail />} />
       <Route path="/privacidad" element={<Privacidad />} />
       <Route path="/terminos" element={<Terminos />} />
+      <Route path="/reembolsos" element={<Reembolsos />} />
       {/* "/" es la landing para quien no tiene sesión y el inicio para quien sí (o explora como invitado). */}
       <Route element={<ProtectedRoute unauthenticatedElement={<Unauthenticated />} />}>
         <Route element={<AppLayout />}>
@@ -80,6 +83,7 @@ const AuthenticatedApp = () => {
           <Route path="/catedra" element={<Catedra />} />
           <Route path="/tutor" element={<Tutor />} />
           <Route path="/asesores" element={<Asesores />} />
+          <Route path="/planes" element={<Planes />} />
           <Route path="/admin/moderacion" element={<Moderacion />} />
         </Route>
       </Route>

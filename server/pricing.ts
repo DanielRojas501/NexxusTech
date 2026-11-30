@@ -1,27 +1,39 @@
-/** Fuente única de verdad del precio de las asesorías. El cliente NUNCA fija montos. */
-export const COMMISSION_RATE = 0.15;
+/**
+ * Fuente única de verdad del precio de las asesorías. El cliente NUNCA fija montos.
+ * El asesor recibe su tarifa completa y el alumno paga encima un cargo por servicio (decisión 5, Fase 4).
+ */
+export const SERVICE_FEE_RATE = 0.15;
 export const ALLOWED_BOOKING_HOURS = [1, 1.5, 2] as const;
 export const MIN_HOURLY_RATE_MXN = 50;
 export const MAX_HOURLY_RATE_MXN = 5000;
 
 export interface BookingPrice {
   totalCents: number;
-  commissionCents: number;
+  tutorPayoutCents: number;
+  serviceFeeCents: number;
   totalAmount: number;
   platformCommission: number;
 }
 
 /** Aritmética en centavos enteros para evitar errores de coma flotante. */
 export function priceBooking(hourlyRateMxn: number, hours: number): BookingPrice {
-  const totalCents = Math.round(hourlyRateMxn * hours * 100);
-  const commissionCents = Math.round(totalCents * COMMISSION_RATE);
+  const tutorPayoutCents = Math.round(hourlyRateMxn * hours * 100);
+  const serviceFeeCents = Math.round(tutorPayoutCents * SERVICE_FEE_RATE);
+  const totalCents = tutorPayoutCents + serviceFeeCents;
   return {
     totalCents,
-    commissionCents,
+    tutorPayoutCents,
+    serviceFeeCents,
     totalAmount: totalCents / 100,
-    platformCommission: commissionCents / 100,
+    platformCommission: serviceFeeCents / 100,
   };
 }
+
+/** Política de cancelación (decisión 8): reembolso completo con ≥ 12 h de anticipación; si no, 50 %. */
+export const FULL_REFUND_NOTICE_MS = 12 * 60 * 60 * 1000;
+export const LATE_CANCEL_REFUND_RATE = 0.5;
+/** Sin queja del alumno, el pago al asesor sale 24 h después de que marca la sesión como impartida. */
+export const PAYOUT_HOLD_MS = 24 * 60 * 60 * 1000;
 
 /** Reglas de progresión (XP) controladas por el servidor. */
 export const LEVEL_STEP = 100;
@@ -31,16 +43,11 @@ export const levelFromXp = (xp: number) => Math.floor(xp / LEVEL_STEP) + 1;
 /** Recompensas de XP por tipo de acción (el cliente solo declara el tipo, nunca la cantidad). */
 export const XP_REWARDS = { exercise: 15, diagnostic: 50, examPerCorrectAnswer: 10, daily: 25 } as const;
 
-/** Profe Bot: preguntas por día (hora de Saltillo). La cuota vive en la DB (users.ai_calls_today). */
-export const FREE_DAILY_AI_CALLS = 20;
-export const PREMIUM_DAILY_AI_CALLS = 200;
+/** Las cuotas diarias por plan viven en server/entitlements.ts (quotaFor); el conteo, en la DB. */
 // ponytail: costo fijo estimado por llamada de texto (gpt-4o-mini ≈ 0.3 centavos); la Fase 3 lo cambia
 // por el costo real calculado con `usage` de cada respuesta, cuando entren las fotos.
 export const AI_CALL_COST_CENTS = 1;
 
-/** "Me atoré": fotos por día. */
-export const FREE_DAILY_AI_PHOTOS = 3;
-export const PREMIUM_DAILY_AI_PHOTOS = 20;
 /**
  * Cada foto reserva del tope diario el PEOR caso y luego se ajusta al costo real (`usage`): así varias
  * fotos simultáneas no rebasan el presupuesto. Peor caso = 2 llamadas (pista + reintento) × (≈ 3,000

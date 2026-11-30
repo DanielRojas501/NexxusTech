@@ -40,7 +40,7 @@ const { createApp } = await import('../app.js');
 const { setMailTransport } = await import('../mailer.js');
 const { db } = await import('../db.js');
 const { localToday } = await import('../store.js');
-const { FREE_DAILY_AI_CALLS } = await import('../pricing.js');
+const FREE_DAILY_AI_CALLS = (await import('../entitlements.js')).quotaFor('free').texts;
 
 const mails: Array<{ kind: string; to: string; link: string }> = [];
 // Dos instancias de la app sobre la misma base: así se ve que la cuota no vive en memoria.

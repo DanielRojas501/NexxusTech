@@ -4,7 +4,7 @@ import { api } from '@/api/apiClient';
 
 /**
  * Se monta en el layout: al volver de Stripe (?checkout=success&session_id=…)
- * verifica el pago con el backend y activa Premium o confirma la asesoría.
+ * verifica el pago con el backend. Con transferencia (SPEI) el acceso llega después, por webhook.
  */
 export default function CheckoutSuccess() {
   const { toast } = useToast();
@@ -17,24 +17,24 @@ export default function CheckoutSuccess() {
 
     let cancelled = false;
     (async () => {
-      let ok = false;
-      let kind = '';
+      let res = null;
       try {
-        const res = await api.functions.invoke('verifyStripeSession', { session_id: sessionId });
-        ok = !!res?.ok;
-        kind = res?.kind || '';
+        res = await api.functions.invoke('verifyStripeSession', { session_id: sessionId });
       } catch {
-        ok = false;
+        res = null;
       }
       if (cancelled) return;
-      toast({
-        title: ok ? (kind === 'premium' ? '¡Premium activado!' : '¡Asesoría confirmada!') : 'Pago en revisión',
-        description: ok
-          ? kind === 'premium'
-            ? 'Ya tienes acceso ilimitado y sin anuncios.'
-            : 'El asesor recibió tu reserva. Revisa "Mis asesorías".'
-          : 'La verificación del pago puede tardar unos minutos.',
-      });
+      const TITLES = { pass: '¡Pase de Parcial activado!', semester: '¡Premium semestral activado!', booking: '¡Asesoría confirmada!' };
+      const TEXTS = {
+        pass: 'Ya tienes 15 fotos al día en tu materia durante 14 días.',
+        semester: 'Ya tienes 20 fotos al día en las 3 materias hasta fin de semestre.',
+        booking: 'El asesor recibió tu reserva. Revisa "Mis asesorías".',
+      };
+      toast(res?.ok
+        ? { title: TITLES[res.kind] || '¡Pago confirmado!', description: TEXTS[res.kind] || '' }
+        : res?.pending
+          ? { title: 'Esperando tu transferencia', description: 'Usa la CLABE que te dio Stripe. Tu acceso se activa en cuanto llegue el depósito.' }
+          : { title: 'Pago en revisión', description: 'La verificación del pago puede tardar unos minutos.' });
       const url = new URL(window.location.href);
       url.searchParams.delete('checkout');
       url.searchParams.delete('session_id');

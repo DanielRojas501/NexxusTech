@@ -7,6 +7,7 @@ export default function PublicFooter() {
       <nav className="flex justify-center gap-4">
         <Link to="/privacidad" className="hover:text-foreground underline-offset-2 hover:underline">Aviso de privacidad</Link>
         <Link to="/terminos" className="hover:text-foreground underline-offset-2 hover:underline">Términos y condiciones</Link>
+        <Link to="/reembolsos" className="hover:text-foreground underline-offset-2 hover:underline">Cancelación y reembolsos</Link>
       </nav>
       <p>
         ApoyandoTec es un proyecto estudiantil independiente. No es un sitio oficial ni tiene relación con el

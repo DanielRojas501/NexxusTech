@@ -17,17 +17,23 @@ import { canSendMail, sendPasswordResetEmail, sendTutorRequestEmail, sendVerific
 import {
   MAX_HOURLY_RATE_MXN,
   MIN_HOURLY_RATE_MXN,
+  SERVICE_FEE_RATE,
   XP_REWARDS,
   ALLOWED_BOOKING_HOURS,
+  priceBooking,
 } from './pricing.js';
+import { cancelBooking, connectStatus, payOut, startOnboarding } from './connect.js';
+import { passWindow, planFor, quotaFor, semesterEnd } from './entitlements.js';
 import { createRateLimiters } from './rateLimits.js';
 import { TERMS_VERSION } from '../src/lib/legal.js';
 import { LAUNCH_SUBJECT_IDS, LAUNCH_SUBJECT_NAMES, TERM_PATTERN, currentTerm } from '../src/lib/launch.js';
-import { getStripe, handleStripeEvent, fulfillCheckoutSession } from './stripeService.js';
+import { getStripe, handleStripeEvent, fulfillCheckoutSession, stripePrices } from './stripeService.js';
 import {
   appendConversation,
   attachCheckoutSession,
+  attachPurchaseSession,
   awardXp,
+  coveringPurchase,
   consumeAiCall,
   consumeEmailVerificationToken,
   consumePasswordResetToken,
@@ -54,6 +60,10 @@ import {
   listTutorBookings,
   listTutorsFor,
   listProfessors,
+  markBookingCompleted,
+  openPurchase,
+  planSummary,
+  saveStripeCustomer,
   moderate,
   moderationQueue,
   openConversation,
@@ -182,11 +192,22 @@ function isAllowedOrigin(req: Request, origin: string): boolean {
   }
 }
 
-const CHECKOUT_MIN_CENTS = MIN_HOURLY_RATE_MXN * Math.min(...ALLOWED_BOOKING_HOURS) * 100;
-const CHECKOUT_MAX_CENTS = MAX_HOURLY_RATE_MXN * Math.max(...ALLOWED_BOOKING_HOURS) * 100;
-const checkoutBucket = () => Math.floor(Date.now() / (10 * 60_000));
-/** Vida de una sesión de Checkout de reserva. Stripe exige al menos 30 min; 31 evita el rechazo por desfase de reloj. */
-const BOOKING_CHECKOUT_TTL_SEC = 31 * 60;
+const CHECKOUT_MIN_CENTS = priceBooking(MIN_HOURLY_RATE_MXN, Math.min(...ALLOWED_BOOKING_HOURS)).totalCents;
+const CHECKOUT_MAX_CENTS = priceBooking(MAX_HOURLY_RATE_MXN, Math.max(...ALLOWED_BOOKING_HOURS)).totalCents;
+/** Vida de una sesión de Checkout. Stripe exige al menos 30 min; 31 evita el rechazo por desfase de reloj. */
+const CHECKOUT_TTL_SEC = 31 * 60;
+/** El checkout enlaza la política de cancelación y reembolso (criterio 9 de la Fase 4). */
+const refundNotice = () => ({ submit: { message: `Al pagar aceptas la política de cancelación y reembolso: ${config.appUrl}/reembolsos` } });
+
+/** Customer de Stripe creado ANTES del checkout (M-1): uno por usuario, también con dos clics a la vez. */
+async function ensureCustomer(stripe: Stripe, user: UserRecord): Promise<string> {
+  if (user.stripe_customer_id) return user.stripe_customer_id;
+  const customer = await stripe.customers.create(
+    { email: user.email, metadata: { user_id: user.id } },
+    { idempotencyKey: `customer:${user.id}` },
+  );
+  return saveStripeCustomer(user.id, customer.id);
+}
 
 /** Envía (en segundo plano) el enlace para confirmar el correo. Sin proveedor de correo no hace nada. */
 async function queueVerificationEmail(user: UserRecord): Promise<boolean> {
@@ -255,6 +276,20 @@ export function createApp() {
   app.get('/api/live', (_req, res) => res.json({ ok: true }));
   // Lo que el frontend necesita saber de la configuración (nada secreto).
   app.get('/api/config', (_req, res) => res.json({ booking_payments_enabled: config.bookingPaymentsEnabled }));
+  // Precios vigentes (B-13): salen de Stripe, así cambiarlos allá cambia la UI. null = no está a la venta.
+  app.get('/api/pricing', asyncRoute(async (_req, res) => {
+    const prices = await stripePrices().catch((error: unknown) => {
+      console.error('[stripe] No se pudieron leer los precios:', error instanceof Error ? error.message : error);
+      return { pass: null, semester: null };
+    });
+    const semesterEndsAt = semesterEnd(config.semesterEndDates);
+    return res.json({
+      pass_cents: prices.pass,
+      semester_cents: semesterEndsAt ? prices.semester : null,
+      semester_ends_at: semesterEndsAt?.toISOString() ?? null,
+      service_fee_rate: SERVICE_FEE_RATE,
+    });
+  }));
   app.get('/api/health', asyncRoute(async (_req, res) => {
     let timer: NodeJS.Timeout | undefined;
     try {
@@ -492,6 +527,17 @@ export function createApp() {
     return res.json(await listMyCourses(req.userId!, input.term));
   }));
 
+  // Plan de cada materia, trial y compras vigentes o en pago.
+  app.get('/api/me/plan', requireAuth, asyncRoute(async (req, res) => {
+    const summary = await planSummary(req.userId!);
+    const active = summary.purchases.filter((p) => p.status === 'active') as Parameters<typeof planFor>[1];
+    const plans = Object.fromEntries(LAUNCH_SUBJECT_IDS.map((id) => {
+      const plan = planFor(summary, active, id);
+      return [id, { plan, photos_per_day: quotaFor(plan).photos }];
+    }));
+    return res.json({ ...summary, plans });
+  }));
+
   // Moderación: solo role = 'admin' (se asigna por SQL; no hay forma de autoascenderse).
   app.get('/api/admin/moderation', requireAdmin, asyncRoute(async (_req, res) => res.json(await moderationQueue())));
 
@@ -521,14 +567,15 @@ export function createApp() {
 
       const userId = req.userId!;
       const today = localToday();
-      const quota = await consumeAiCall(userId, today, 'photo');
+      const quota = await consumeAiCall(userId, today, 'photo', parsed.data.subject_id);
       if (!quota.ok) {
         if (quota.reason === 'budget') return res.status(503).json({ error: 'Profe Bot ya no puede ver fotos hoy. Vuelve mañana.', code: 'ai_budget' });
         if (quota.reason === 'unverified') {
           return res.status(403).json({ error: 'Confirma tu correo para subir fotos a Profe Bot.', code: 'email_unverified' });
         }
         if (quota.reason === 'quota') {
-          return res.status(429).json({ error: 'Ya usaste tus fotos de hoy. Mañana tienes más.', code: 'ai_photo_quota' });
+          // El cliente muestra aquí el paywall: "Pase de Parcial de <materia>".
+          return res.status(429).json({ error: 'Ya usaste tus fotos de hoy. Mañana tienes más.', code: 'ai_photo_quota', subject_id: parsed.data.subject_id });
         }
         return res.status(401).json({ error: 'Sesión no válida.' });
       }
@@ -593,6 +640,24 @@ export function createApp() {
       ? res.json({ ok: true })
       : res.status(404).json({ error: 'No encontramos esa solicitud.' })));
 
+  // Asesorías con pago (Fase 4): alta en Stripe Connect, impartida, confirmación y cancelación.
+  app.post('/api/tutor/connect', requireAuth, limits.checkout, asyncRoute(async (req, res) => res.json(await startOnboarding(req.userId!))));
+  app.get('/api/tutor/connect', requireAuth, asyncRoute(async (req, res) => res.json(await connectStatus(req.userId!))));
+  app.post('/api/tutor/bookings/:id/complete', requireAuth, limits.writes, asyncRoute(async (req, res) =>
+    (await markBookingCompleted(req.userId!, String(req.params.id)))
+      ? res.json({ ok: true })
+      : res.status(409).json({ error: 'Solo puedes marcar una asesoría pagada cuya hora ya llegó.' })));
+  /** El alumno confirma que se impartió: el pago al asesor sale ya, sin esperar 24 h. */
+  app.post('/api/bookings/:id/confirm', requireAuth, limits.writes, asyncRoute(async (req, res) =>
+    (await payOut(String(req.params.id), req.userId!))
+      ? res.json({ ok: true })
+      : res.status(409).json({ error: 'Esta asesoría no está pendiente de confirmar.' })));
+  /** Cancela el alumno o el asesor; el reembolso lo fija la política (/reembolsos). */
+  app.post('/api/bookings/:id/cancel', requireAuth, limits.writes, asyncRoute(async (req, res) => {
+    const result = await cancelBooking(String(req.params.id), req.userId!);
+    return result ? res.json({ ok: true, ...result }) : res.status(404).json({ error: 'No encontramos esa asesoría.' });
+  }));
+
   // ===========================================================================
   // Entidades (CRUD genérico con lista blanca por entidad)
   // ===========================================================================
@@ -636,7 +701,7 @@ export function createApp() {
         if (hits > 5) return res.status(429).json({ error: 'Ya enviaste varias solicitudes hoy. Intenta mañana.' });
       }
       // Precio, comisión y estado SIEMPRE los calcula el servidor a partir de la tarifa del asesor.
-      record = await createBooking(userId, data as { tutor_id: string; subject?: string; date: string; hours: number; conversation_id?: string });
+      record = await createBooking(userId, data as Parameters<typeof createBooking>[1]);
       if (record.status === 'requested') {
         // Sin cobro en la plataforma, la solicitud le llega al asesor por correo con el del alumno.
         // Se espera el envío para decirle al alumno la verdad (`notified`).
@@ -691,41 +756,69 @@ export function createApp() {
     const metadata = { kind: body.kind, user_id: user.id };
     let session: Stripe.Checkout.Session;
 
-    if (body.kind === 'premium') {
-      if (user.subscription_status === 'premium') {
-        return res.status(409).json({ error: 'Ya tienes Premium activo.' });
+    /** Expira una sesión; si ya no se puede porque se pagó (o se eligió transferencia), no se cobra otra vez. */
+    const expireOrConflict = async (id: string) => {
+      try {
+        await stripe.checkout.sessions.expire(id);
+      } catch {
+        const current = await stripe.checkout.sessions.retrieve(id);
+        if (current.status === 'complete') throw httpError(409, 'Ya hay un pago registrado; espera su confirmación.');
       }
-      const price = body.interval === 'annual' ? config.stripe.priceAnnual : config.stripe.priceMonthly;
-      if (!price) return res.status(503).json({ error: 'Los precios de Premium no están configurados.' });
-      session = await stripe.checkout.sessions.create({
-        mode: 'subscription',
-        line_items: [{ price, quantity: 1 }],
-        ...(user.stripe_customer_id ? { customer: user.stripe_customer_id } : { customer_email: user.email }),
+    };
+
+    if (body.kind === 'pass' || body.kind === 'semester') {
+      const subjectId = body.kind === 'pass' ? body.subject_id : null;
+      if (await coveringPurchase(user.id, body.kind, subjectId)) {
+        return res.status(409).json({ error: 'Ya tienes ese acceso activo.' });
+      }
+      const priceId = body.kind === 'pass' ? config.stripe.pricePass : config.stripe.priceSemester;
+      const listed = (await stripePrices())[body.kind];
+      const endsAt = body.kind === 'pass' ? passWindow().ends : semesterEnd(config.semesterEndDates);
+      if (!priceId || !listed || !endsAt) return res.status(503).json({ error: 'Esta compra no está disponible por ahora.' });
+
+      const purchase = await openPurchase(user.id, { kind: body.kind, subjectId, amountCents: listed, endsAt });
+      const previousId = (purchase.stripe_session_id as string | null) ?? null;
+      if (previousId) {
+        const previous = await stripe.checkout.sessions.retrieve(previousId);
+        if (previous.status === 'complete') {
+          return res.status(409).json({ error: 'Tu pago está en proceso. Si elegiste transferencia, el acceso se activa en cuanto llegue.' });
+        }
+        if (previous.status === 'open' && previous.expires_at * 1000 > Date.now() + 2 * 60_000) {
+          return res.json({ url: previous.url, id: previous.id });
+        }
+        if (previous.status === 'open') await expireOrConflict(previous.id);
+      }
+
+      const created = await stripe.checkout.sessions.create({
+        mode: 'payment',
+        customer: await ensureCustomer(stripe, user),
+        line_items: [{ price: priceId, quantity: 1 }],
+        // SPEI (M-9): Stripe da una CLABE; el acceso llega con async_payment_succeeded, no al volver.
+        allowed_payment_method_types: ['card', 'customer_balance'], // customer_balance debe estar activo en el Dashboard
+        payment_method_options: { customer_balance: { funding_type: 'bank_transfer', bank_transfer: { type: 'mx_bank_transfer' } } },
         client_reference_id: user.id,
-        metadata,
-        subscription_data: { metadata },
-        // El marcador {CHECKOUT_SESSION_ID} va literal: URLSearchParams lo codificaría y Stripe no lo sustituiría.
-        success_url: `${config.appUrl}/?checkout=success&session_id={CHECKOUT_SESSION_ID}`,
-        cancel_url: `${config.appUrl}/`,
-      }, { idempotencyKey: `premium:${user.id}:${body.interval}:${checkoutBucket()}` });
+        metadata: { ...metadata, purchase_id: purchase.id },
+        payment_intent_data: { metadata: { purchase_id: purchase.id } },
+        expires_at: Math.floor(Date.now() / 1000) + CHECKOUT_TTL_SEC,
+        custom_text: refundNotice(),
+        success_url: `${config.appUrl}/planes?checkout=success&session_id={CHECKOUT_SESSION_ID}`,
+        cancel_url: `${config.appUrl}/planes`,
+      });
+      // Al acreditar se compara contra el monto de ESTA sesión (no contra el precio en caché).
+      const attached = await attachPurchaseSession(purchase.id, previousId, {
+        id: created.id, expiresAt: created.expires_at * 1000, amountCents: created.amount_total ?? listed, endsAt,
+      });
+      if (!attached) {
+        await stripe.checkout.sessions.expire(created.id);
+        return res.status(409).json({ error: 'La compra cambió; vuelve a intentarlo.' });
+      }
+      session = created;
     } else {
       // A-2: una reserva tiene a lo más una sesión abierta. Ninguna llamada a Stripe ocurre dentro
       // de una transacción: la exclusión la da el compare-and-set de attachCheckoutSession.
       const booking = await getPayableBooking(body.booking_id, user.id);
       if (!booking) return res.status(404).json({ error: 'Booking is unavailable.' });
       const previousId = (booking.stripe_session_id as string | null) ?? null;
-
-      /** Expira una sesión; si ya no se puede porque se pagó, no se cobra otra vez. */
-      const expireOrConflict = async (id: string) => {
-        try {
-          await stripe.checkout.sessions.expire(id);
-        } catch {
-          const current = await stripe.checkout.sessions.retrieve(id);
-          if (current.status === 'complete') {
-            throw httpError(409, 'Ya hay un pago registrado para esta reserva; espera su confirmación.');
-          }
-        }
-      };
 
       if (booking.status === 'awaiting_payment' && previousId) {
         const previous = await stripe.checkout.sessions.retrieve(previousId);
@@ -759,7 +852,10 @@ export function createApp() {
         customer_email: user.email,
         client_reference_id: user.id,
         metadata: { ...metadata, booking_id: booking.id },
-        expires_at: Math.floor(Date.now() / 1000) + BOOKING_CHECKOUT_TTL_SEC,
+        // El grupo liga el cobro con la transferencia al asesor (separate charges and transfers).
+        payment_intent_data: { transfer_group: booking.id, metadata: { booking_id: booking.id } },
+        expires_at: Math.floor(Date.now() / 1000) + CHECKOUT_TTL_SEC,
+        custom_text: refundNotice(),
         success_url: `${config.appUrl}/asesores?checkout=success&session_id={CHECKOUT_SESSION_ID}`,
         cancel_url: `${config.appUrl}/asesores`,
       });
@@ -794,10 +890,11 @@ export function createApp() {
     if (session.metadata?.user_id !== req.userId) {
       return res.status(403).json({ error: 'La sesión no pertenece a este usuario.' });
     }
-    const result = await fulfillCheckoutSession(session, Math.floor(Date.now() / 1000));
+    const result = await fulfillCheckoutSession(session);
+    // pending: eligió transferencia (SPEI) y el dinero todavía no llega.
     return result.ok
       ? res.json({ ok: true, kind: result.kind })
-      : res.json({ ok: false, status: session.payment_status });
+      : res.json({ ok: false, status: session.payment_status, pending: session.status === 'complete' && session.payment_status === 'unpaid' });
   }));
 
   // ===========================================================================

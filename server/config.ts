@@ -32,8 +32,10 @@ const envSchema = z.object({
   TRUST_PROXY: optional(z.string()),
   STRIPE_SECRET_KEY: optional(z.string()),
   STRIPE_WEBHOOK_SECRET: optional(z.string()),
-  STRIPE_PRICE_MONTHLY: optional(z.string()),
-  STRIPE_PRICE_ANNUAL: optional(z.string()),
+  STRIPE_PRICE_PASS: optional(z.string()),
+  STRIPE_PRICE_SEMESTER: optional(z.string()),
+  // Fin de cada semestre (calendario del ITS), YYYY-MM-DD separadas por coma. El Premium semestral vence ahí.
+  SEMESTER_END_DATES: optional(z.string().regex(/^\d{4}-\d{2}-\d{2}(\s*,\s*\d{4}-\d{2}-\d{2})*$/, 'SEMESTER_END_DATES: fechas YYYY-MM-DD separadas por coma')),
   BOOKING_PAYMENTS_ENABLED: optional(z.enum(['true', 'false'])),
   RESEND_API_KEY: optional(z.string()),
   MAIL_FROM: optional(z.string()),
@@ -120,8 +122,9 @@ function buildConfig() {
   // --- Stripe ------------------------------------------------------------
   if (env.STRIPE_SECRET_KEY) {
     if (isProduction) {
-      if (!env.STRIPE_WEBHOOK_SECRET) problems.push('STRIPE_WEBHOOK_SECRET es obligatorio cuando Stripe está activo (sin webhook las suscripciones canceladas siguen siendo Premium).');
-      if (!env.STRIPE_PRICE_MONTHLY || !env.STRIPE_PRICE_ANNUAL) problems.push('STRIPE_PRICE_MONTHLY y STRIPE_PRICE_ANNUAL son obligatorios cuando Stripe está activo.');
+      if (!env.STRIPE_WEBHOOK_SECRET) problems.push('STRIPE_WEBHOOK_SECRET es obligatorio cuando Stripe está activo (sin webhook no se acreditan los SPEI ni se revocan los reembolsos).');
+      if (!env.STRIPE_PRICE_PASS || !env.STRIPE_PRICE_SEMESTER) problems.push('STRIPE_PRICE_PASS y STRIPE_PRICE_SEMESTER son obligatorios cuando Stripe está activo.');
+      if (!env.SEMESTER_END_DATES) warnings.push('SEMESTER_END_DATES no está definido: el Premium semestral no se puede comprar.');
       if (env.STRIPE_SECRET_KEY.startsWith('sk_test_')) warnings.push('STRIPE_SECRET_KEY es una llave de prueba (sk_test_) en producción.');
     } else if (!env.STRIPE_WEBHOOK_SECRET) {
       warnings.push('STRIPE_WEBHOOK_SECRET no está definido: usa "stripe listen --forward-to localhost:3000/api/stripe/webhook" para probar el webhook.');
@@ -160,9 +163,10 @@ function buildConfig() {
     stripe: {
       secretKey: env.STRIPE_SECRET_KEY,
       webhookSecret: env.STRIPE_WEBHOOK_SECRET,
-      priceMonthly: env.STRIPE_PRICE_MONTHLY,
-      priceAnnual: env.STRIPE_PRICE_ANNUAL,
+      pricePass: env.STRIPE_PRICE_PASS,
+      priceSemester: env.STRIPE_PRICE_SEMESTER,
     },
+    semesterEndDates: (env.SEMESTER_END_DATES ?? '').split(',').map((d) => d.trim()).filter(Boolean),
     // Cobro de asesorías: apagado por defecto en producción hasta que exista el pago al asesor (Stripe Connect).
     bookingPaymentsEnabled: env.BOOKING_PAYMENTS_ENABLED ? env.BOOKING_PAYMENTS_ENABLED === 'true' : !isProduction,
     mail: { apiKey: env.RESEND_API_KEY, from: env.MAIL_FROM },

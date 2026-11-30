@@ -483,7 +483,23 @@ ALTER TABLE bookings ADD CONSTRAINT bookings_status_check
 
 ---
 
-## Fase 4 · Monetización
+## Fase 4 · Monetización ✅ HECHA (2026-11-29, cobro de asesorías apagado en producción)
+
+**Decisiones tomadas (valores por defecto):** Pase $69 y semestral $349 (los fija el precio en Stripe, no el código); gratis 3 fotos/día, trial = Premium, Pase 15/día en su materia, Premium 20/día en las 3; trial sin tarjeta, una vez, desde la primera foto; semestral como pago único con fecha fija (`SEMESTER_END_DATES`); el alumno paga el 15 % encima de la tarifa del asesor; política de reembolso de la decisión 8. **Pendientes y bloqueantes para prender `BOOKING_PAYMENTS_ENABLED` en producción:** decisión 6 (contador) y 7 (Connect Express en México y sus cuotas). Todo Connect está construido y probado en modo test.
+
+**Lo que cambió respecto a lo planeado:**
+- **`planFor(user, purchases, subjectId, now)`** es pura (recibe las compras vigentes en vez de leerlas): así `entitlements.test.ts` es una tabla sin base. `consumeAiCall` carga las compras, arranca el trial en la primera foto de una cuenta verificada sin plan, y elige la cuota con la materia de la foto. ponytail: un solo contador de fotos al día; el límite depende del plan de la materia de cada foto.
+- **No existían `PremiumPanel.jsx` ni `PaywallModal.jsx`** (los quitó la Fase 1). En su lugar: `PlansPanel.jsx` (precios de `GET /api/pricing`, estado del trial y de las compras), la página `/planes` y el paywall dentro de "Me atoré" al llegar a la cuota (`code: 'ai_photo_quota'`).
+- **SPEI:** en esta versión de la API de Stripe el campo es `allowed_payment_method_types: ['card', 'customer_balance']` (filtra los métodos activos del Dashboard), no `payment_method_types`. Hay que activar *Bank transfers* en el Dashboard.
+- **Precio único:** `/api/pricing` lee el `unit_amount` de `STRIPE_PRICE_PASS`/`STRIPE_PRICE_SEMESTER` (caché de 5 min). Al acreditar se compara contra el `amount_total` de la sesión, no contra el precio en caché. Cambiar el precio = crear uno nuevo en Stripe y cambiar la variable (sin tocar código).
+- **Idempotencia del webhook (B-3):** `claimStripeEvent` reclama el evento con `INSERT … ON CONFLICT DO NOTHING RETURNING`; si el proceso falla, se borra el reclamo para que el reintento de Stripe lo repita.
+- **Esquema:** además de lo planeado, `bookings.scheduled_at` (hora de la sesión: la política de 12 h la necesita; el diálogo pide la hora cuando hay cobro), `bookings.refund_cents`, `bookings.stripe_payment_intent_id` (para ligar reembolsos y disputas) y un índice único parcial que deja a lo más una compra en pago por producto. **No** se agregó `tutor_profiles.active`: un perfil con historial de cobros no se borra (409, "escríbenos"); el borrado lógico queda para cuando haga falta.
+- **Cancelación tardía:** se reembolsa el 50 % y el asesor recibe la mitad de su tarifa (la decisión 8 no decía a dónde iba el otro 50 %). Si cancela el asesor, reembolso completo.
+- **Pago al asesor:** al marcar "impartida" (solo después de `scheduled_at`) el pago sale cuando el alumno confirma o 24 h después, con un intervalo de 15 min en `server/index.ts`. Cada transferencia lleva `source_transaction` y llave de idempotencia, y el estado se reclama con un `UPDATE` condicional antes de llamar a Stripe.
+- **"El asesor no se presentó"** no tiene botón: el alumno escribe dentro de 24 h y se reembolsa desde el Dashboard (`charge.refunded` marca la reserva `refunded` y ya no se paga). El panel de la Fase 5 lo debe mostrar.
+- **Reembolso de Pase/Premium (48 h y ≤ 3 fotos):** manual desde el Dashboard; el webhook revoca el acceso. Un reembolso **parcial** no revoca.
+- **Premium por suscripción eliminado:** se borraron `subscription_status`, `stripe_subscription_id`, `applySubscriptionState` y sus pruebas.
+- También se quitó un `<CheckoutSuccess />` duplicado en Asesores (verificaba el pago y mostraba el aviso dos veces).
 
 **Objetivo:** Trial de 14 días, Pase de Parcial, Premium semestral, SPEI verificado, asesorías con Stripe Connect y comisión, y política de cancelación y reembolso.
 
@@ -777,7 +793,7 @@ La tarifa informal del ITS sale de tu validación de mercado; la tabla usa tres 
 | Fase 1 | **Nombre final + IMPI** · paleta · simuladores del Lab · revisión legal del aviso y los términos · dominio de la demo |
 | Fase 2 | Nombre completo o iniciales del profe · qué hacer con los tips existentes · quién modera y en cuánto tiempo · lista de campos |
 | Fase 3 | **Proveedor y modelo de IA** · **conjunto de evaluación con fotos reales** · guardar o no las fotos · cuota de fotos gratis · solicitud a asesor sin pago |
-| Fase 4 | **Precios** · cuotas por plan · trial con o sin tarjeta · semestral como pago único o suscripción · quién paga la comisión · **contador** · **Connect en México** · política de reembolso |
+| Fase 4 | ✅ Precios, cuotas, trial, semestral, comisión y política con los valores por defecto · **pendientes: contador · Connect en México** (bloquean el cobro de asesorías en producción) |
 | Fase 5 | Quiénes son admin · cómo se verifica a un asesor · analytics propio o de terceros · qué cuenta como "duda resuelta" |
 
 ---
@@ -829,6 +845,24 @@ Lo que las pruebas automáticas no cubren porque necesita Stripe en modo test, c
 6. **Mi parcial:** en el inicio elige un profe con formato aprobado y fechas futuras; debe decir "Faltan N días para tu parcial X".
 7. **Simulacro:** con un profe que no deja calculadora, el botón de calculadora no aparece en el examen.
 8. **Siembra inicial:** antes de anunciarlo, captura y aprueba los profes y formatos de las 3 materias (riesgo de "arranque en frío").
+
+---
+
+## Fase 4: verificación manual
+
+Todo en **modo test** de Stripe (`sk_test_…`) con `stripe listen --forward-to localhost:3000/api/stripe/webhook` y la Stripe CLI.
+
+1. **Antes de desplegar:** en el Dashboard busca suscripciones activas del Premium mensual/anual. La migración `007` borra `subscription_status`: quien pague hoy pierde el acceso. Cancélalas con reembolso prorrateado o dales un Premium semestral a mano (`INSERT INTO purchases …` con `status = 'active'`).
+2. **Productos:** crea en Stripe dos precios de **pago único** en MXN (Pase $69, semestral $349) y pon sus ids en `STRIPE_PRICE_PASS` y `STRIPE_PRICE_SEMESTER`. Define `SEMESTER_END_DATES` con el calendario del ITS. `/planes` debe mostrar esos montos.
+3. **SPEI:** activa *Bank transfers* en *Settings → Payment methods*. Compra un pase eligiendo transferencia: al volver debe decir "Esperando tu transferencia" y `/planes` no da acceso. Simula el depósito desde el Dashboard (*Customers → el cliente → Fund cash balance*): el acceso llega con `async_payment_succeeded`.
+4. **Tarjeta:** `4242 4242 4242 4242` en un pase de Química → "Me atoré" de Química da 15 fotos y el de Física sigue en 3 (o en el trial).
+5. **Reembolso:** reembolsa el cobro completo desde el Dashboard; en menos de 1 min `/planes` ya no muestra el pase.
+6. **Webhook:** agrega `charge.refunded`, `charge.dispute.created` y `account.updated` (este con *Connected accounts*).
+7. **Trial:** con una cuenta nueva verificada sube una foto: "Te quedan 19 fotos hoy" y `/planes` dice "te quedan 14 días".
+8. **Connect (solo con `BOOKING_PAYMENTS_ENABLED=true` en un entorno de prueba):** en Asesores pulsa "Activar con Stripe", termina el alta de prueba y vuelve: debe decir "Cobros en línea activos". Reserva 1 h con un asesor de $150: el total es $172.50. Paga, pon `scheduled_at` en el pasado por SQL, marca "impartida" y confirma como alumno: en *Connect → Transfers* aparece una de $150.
+9. **Cancelación:** cancela una asesoría con más de 12 h → reembolso de $172.50; ponla a 2 h por SQL y cancela otra → reembolso de $86.25 y transferencia de $75 al asesor.
+10. **Decisiones 6 y 7** siguen pendientes: no prendas `BOOKING_PAYMENTS_ENABLED` en producción hasta tener la opinión del contador y las cuotas de Connect en México.
+11. **Legal:** `/reembolsos` es borrador; pásala al abogado junto con los términos (sección 6 cambió).
 
 ---
 

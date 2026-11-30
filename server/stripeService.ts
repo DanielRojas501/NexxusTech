@@ -1,13 +1,15 @@
 import Stripe from 'stripe';
 import { config } from './config.js';
 import {
-  applySubscriptionState,
+  activatePurchase,
+  claimStripeEvent,
   confirmBookingPayment,
-  findUserByStripeCustomer,
+  failPurchaseCheckout,
   findUserById,
-  hasProcessedStripeEvent,
-  markStripeEventProcessed,
   releaseBookingCheckout,
+  releaseStripeEvent,
+  revokeByPaymentIntent,
+  setTutorPayouts,
 } from './store.js';
 
 let client: Stripe | null = null;
@@ -41,18 +43,11 @@ async function refundUnfulfillable(session: Stripe.Checkout.Session, reason: str
   console.error(`[stripe] Reembolso automático de la sesión ${session.id} (${reason}).`);
 }
 
-/**
- * Estados de Stripe que conservan Premium. `past_due` mantiene el acceso mientras
- * Stripe reintenta el cobro (decisión de producto: quítalo para cortar de inmediato).
- */
-const ENTITLED_STATUSES = new Set<string>(['active', 'trialing', 'past_due']);
-export const isEntitled = (status: string) => ENTITLED_STATUSES.has(status);
-
 const idOf = (value: string | { id: string } | null | undefined): string | undefined =>
   typeof value === 'string' ? value : value?.id;
 
 export type FulfillmentResult =
-  | { ok: true; kind: 'premium' | 'booking' }
+  | { ok: true; kind: 'pass' | 'semester' | 'booking' }
   | { ok: false; reason: string };
 
 /**
@@ -61,41 +56,32 @@ export type FulfillmentResult =
  * volver del pago); ambas rutas aplican exactamente las mismas comprobaciones
  * y son idempotentes.
  */
-export async function fulfillCheckoutSession(
-  session: Stripe.Checkout.Session,
-  eventAt: number,
-): Promise<FulfillmentResult> {
+export async function fulfillCheckoutSession(session: Stripe.Checkout.Session): Promise<FulfillmentResult> {
   if (session.payment_status !== 'paid') return { ok: false, reason: `payment_status=${session.payment_status}` };
   const metadata = session.metadata ?? {};
   const userId = metadata.user_id;
   if (!userId || !(await findUserById(userId))) {
-    if (metadata.kind === 'booking') await refundUnfulfillable(session, 'unknown_user');
+    await refundUnfulfillable(session, 'unknown_user');
     return { ok: false, reason: 'unknown_user' };
   }
 
-  if (metadata.kind === 'premium') {
-    const stripe = getStripe();
-    if (session.mode !== 'subscription' || !stripe) return { ok: false, reason: 'invalid_premium_session' };
-    const subscriptionId = idOf(session.subscription as string | Stripe.Subscription | null);
-    if (!subscriptionId) return { ok: false, reason: 'missing_subscription' };
-    // Estado en vivo: si ya la cancelaron, volver a la URL de éxito NO debe reactivar Premium.
-    const subscription = await stripe.subscriptions.retrieve(subscriptionId);
-    await applySubscriptionState(userId, {
-      entitled: isEntitled(subscription.status),
-      customerId: idOf(subscription.customer as string | Stripe.Customer | null),
-      subscriptionId: subscription.id,
-      eventAt,
-    });
-    return isEntitled(subscription.status)
-      ? { ok: true, kind: 'premium' }
-      : { ok: false, reason: `subscription_${subscription.status}` };
+  const paymentIntentId = idOf(session.payment_intent as string | Stripe.PaymentIntent | null) ?? null;
+
+  if ((metadata.kind === 'pass' || metadata.kind === 'semester') && metadata.purchase_id) {
+    if (session.mode !== 'payment' || session.currency !== 'mxn' || typeof session.amount_total !== 'number') {
+      return { ok: false, reason: 'invalid_purchase_session' };
+    }
+    const result = await activatePurchase(metadata.purchase_id, userId, session.id, session.amount_total, paymentIntentId);
+    if (result === 'activated' || result === 'already_active') return { ok: true, kind: metadata.kind };
+    await refundUnfulfillable(session, `${result}:${metadata.purchase_id}`);
+    return { ok: false, reason: result };
   }
 
   if (metadata.kind === 'booking' && metadata.booking_id) {
     if (session.mode !== 'payment' || session.currency !== 'mxn' || typeof session.amount_total !== 'number') {
       return { ok: false, reason: 'invalid_booking_session' };
     }
-    const result = await confirmBookingPayment(metadata.booking_id, userId, session.id, session.amount_total);
+    const result = await confirmBookingPayment(metadata.booking_id, userId, session.id, session.amount_total, paymentIntentId);
     if (result === 'confirmed' || result === 'already_confirmed') return { ok: true, kind: 'booking' };
     await refundUnfulfillable(session, `${result}:${metadata.booking_id}`);
     return { ok: false, reason: result };
@@ -103,43 +89,73 @@ export async function fulfillCheckoutSession(
   return { ok: false, reason: 'unknown_kind' };
 }
 
-async function applySubscriptionEvent(subscription: Stripe.Subscription, eventAt: number): Promise<void> {
-  const customerId = idOf(subscription.customer as string | Stripe.Customer | null);
-  const userId = subscription.metadata?.user_id ?? (customerId ? (await findUserByStripeCustomer(customerId))?.id : undefined);
-  if (!userId) {
-    console.warn(`[stripe] Suscripción ${subscription.id} sin usuario asociado.`);
-    return;
-  }
-  await applySubscriptionState(userId, {
-    entitled: isEntitled(subscription.status),
-    customerId,
-    subscriptionId: subscription.id,
-    eventAt,
-  });
-}
+const piOf = (object: { payment_intent?: string | Stripe.PaymentIntent | null }) => idOf(object.payment_intent ?? null);
 
 /** Procesa un evento ya verificado (firma válida). Idempotente por event.id. */
 export async function handleStripeEvent(event: Stripe.Event): Promise<void> {
-  if (await hasProcessedStripeEvent(event.id)) return;
+  if (!(await claimStripeEvent(event.id))) return;
+  try {
+    await applyEvent(event);
+  } catch (error) {
+    await releaseStripeEvent(event.id); // que el reintento de Stripe lo procese
+    throw error;
+  }
+}
+
+async function applyEvent(event: Stripe.Event): Promise<void> {
   switch (event.type) {
+    // Con SPEI, `completed` llega con payment_status = 'unpaid' (no se acredita); el acceso se da
+    // con `async_payment_succeeded`, cuando el dinero ya llegó.
     case 'checkout.session.completed':
     case 'checkout.session.async_payment_succeeded': {
-      const result = await fulfillCheckoutSession(event.data.object as Stripe.Checkout.Session, event.created);
+      const result = await fulfillCheckoutSession(event.data.object);
       if (!result.ok) console.info(`[stripe] ${event.type} sin cumplimiento: ${result.reason}`);
       break;
     }
-    // La sesión venció sin pago o el pago asíncrono (OXXO, transferencia) falló: la reserva se libera.
+    // La sesión venció sin pago o la transferencia falló: se libera la reserva o la compra.
     case 'checkout.session.expired':
     case 'checkout.session.async_payment_failed':
-      await releaseBookingCheckout((event.data.object as Stripe.Checkout.Session).id);
+      await releaseBookingCheckout(event.data.object.id);
+      await failPurchaseCheckout(event.data.object.id);
       break;
-    case 'customer.subscription.created':
-    case 'customer.subscription.updated':
-    case 'customer.subscription.deleted':
-      await applySubscriptionEvent(event.data.object as Stripe.Subscription, event.created);
+    case 'charge.refunded': {
+      const charge = event.data.object;
+      const pi = piOf(charge);
+      // Solo un reembolso total revoca; los parciales son los de la política de cancelación.
+      if (pi && charge.refunded) await revokeByPaymentIntent(pi, 'refunded');
       break;
+    }
+    case 'charge.dispute.created': {
+      const pi = piOf(event.data.object);
+      if (pi) await revokeByPaymentIntent(pi, 'disputed');
+      break;
+    }
+    case 'account.updated': {
+      const account = event.data.object;
+      await setTutorPayouts(account.id, Boolean(account.payouts_enabled) && account.capabilities?.transfers === 'active');
+      break;
+    }
     default:
       break; // otros eventos se aceptan y se ignoran
   }
-  await markStripeEventProcessed(event.id);
 }
+
+/** Precios vigentes en Stripe (fuente única, B-13); se guardan 5 min en memoria. */
+let pricingCache: { at: number; value: { pass: number | null; semester: number | null } } | null = null;
+export async function stripePrices(): Promise<{ pass: number | null; semester: number | null }> {
+  const stripe = getStripe();
+  if (!stripe) return { pass: null, semester: null };
+  if (pricingCache && Date.now() - pricingCache.at < 5 * 60_000) return pricingCache.value;
+  const amount = async (id?: string) => {
+    if (!id) return null;
+    const price = await stripe.prices.retrieve(id);
+    return price.active && price.currency === 'mxn' && price.type === 'one_time' ? price.unit_amount : null;
+  };
+  const [pass, semester] = await Promise.all([amount(config.stripe.pricePass), amount(config.stripe.priceSemester)]);
+  pricingCache = { at: Date.now(), value: { pass, semester } };
+  return pricingCache.value;
+}
+/** Solo pruebas. */
+export const clearPricingCache = () => {
+  pricingCache = null;
+};

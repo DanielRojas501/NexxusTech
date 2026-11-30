@@ -45,14 +45,16 @@ export default function Terminos() {
       <p>
         Los asesores son personas independientes, no empleados de ApoyandoTec. Mientras el pago en línea no esté disponible,
         enviar una solicitud comparte tu correo con el asesor y ustedes acuerdan la sesión y el pago directamente; ApoyandoTec
-        no interviene en ese acuerdo. Cuando se activen los pagos de asesorías, la política de cancelación y reembolso se
-        publicará antes de que puedas pagar.
+        no interviene en ese acuerdo. Cuando pagas en línea, el pago queda protegido por la plataforma y se rige por
+        la <Link to="/reembolsos" className="underline">política de cancelación y reembolso</Link>.
       </p>
 
       <h2>6. Pagos y reembolsos</h2>
       <p>
-        Los pagos se procesan con Stripe. Si un cobro no corresponde a una compra o reserva válida, se reembolsa
-        automáticamente. Para cualquier aclaración escribe a [CORREO DE CONTACTO].
+        Los pagos se procesan con Stripe. El Pase de Parcial y el Premium semestral son pagos únicos: no se renuevan
+        solos. Si un cobro no corresponde a una compra o reserva válida, se reembolsa automáticamente. Las cancelaciones y
+        reembolsos siguen la <Link to="/reembolsos" className="underline">política de cancelación y reembolso</Link>.
+        Para cualquier aclaración escribe a [CORREO DE CONTACTO].
       </p>
 
       <h2>7. Propiedad intelectual</h2>

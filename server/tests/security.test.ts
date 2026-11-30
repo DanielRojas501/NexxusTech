@@ -19,8 +19,8 @@ process.env.APP_URL = 'https://app.example.com';
 process.env.CORS_ORIGIN = 'https://extra.example.com';
 process.env.STRIPE_SECRET_KEY = 'sk_test_dummy';
 process.env.STRIPE_WEBHOOK_SECRET = 'whsec_test_secret';
-process.env.STRIPE_PRICE_MONTHLY = 'price_monthly_test';
-process.env.STRIPE_PRICE_ANNUAL = 'price_annual_test';
+process.env.STRIPE_PRICE_PASS = 'price_pass_test';
+process.env.STRIPE_PRICE_SEMESTER = 'price_semester_test';
 
 const { createApp } = await import('../app.js');
 const { setMailTransport } = await import('../mailer.js');
@@ -94,11 +94,10 @@ describe('1. Asignación masiva en PATCH /api/auth/me', () => {
       assert.equal(reply.status, 400, `debería rechazar ${JSON.stringify(payload)}`);
     }
     const me = await call('GET', '/api/auth/me', { token });
-    assert.equal(me.body.subscription_status, 'free');
     assert.equal(me.body.xp_points, 0);
     assert.equal(me.body.is_tutor, false);
     assert.equal(me.body.role, 'user');
-    assert.equal((await store.findUserById(id))?.subscription_status, 'free');
+    assert.equal((await store.findUserById(id))?.trial_ends_at, null);
   });
 
   it('permite editar el nombre y la respuesta no expone campos internos', async () => {
@@ -239,6 +238,8 @@ describe('4. Manipulación de reservas (Bookings)', () => {
       },
     });
     assert.equal(profile.status, 201, JSON.stringify(profile.body));
+    // Con cobro en línea solo se reserva a un asesor con Stripe Connect listo (Fase 4).
+    await db.query("UPDATE tutor_profiles SET stripe_account_id = 'acct_' || id, payouts_enabled = true WHERE id = $1", [profile.body.id]);
     return { tutor, profile: profile.body };
   }
   const futureDate = () => new Date(Date.now() + 7 * 864e5).toISOString().slice(0, 10);
@@ -249,14 +250,15 @@ describe('4. Manipulación de reservas (Bookings)', () => {
     const reply = await call('POST', '/api/entities/Booking', {
       token: student.token,
       body: {
-        tutor_id: profile.id, subject: 'calculo', date: futureDate(), hours: 1.5,
+        tutor_id: profile.id, subject: 'calculo', date: futureDate(), time: '10:00', hours: 1.5,
         status: 'confirmed', total_amount: 50, platform_commission: 0, stripe_session_id: 'cs_fake', tutor_name: 'Otro',
       },
     });
     assert.equal(reply.status, 201, JSON.stringify(reply.body));
     assert.equal(reply.body.status, 'pending');
-    assert.equal(reply.body.total_amount, 600); // 400 MXN/h × 1.5 h
-    assert.equal(reply.body.platform_commission, 90); // 15 %
+    assert.equal(reply.body.total_amount, 690); // 400 MXN/h × 1.5 h + 15 % de cargo por servicio
+    assert.equal(reply.body.platform_commission, 90); // el cargo; el asesor recibe sus 600 íntegros
+    assert.equal(reply.body.tutor_payout_cents, 60_000);
     assert.equal(reply.body.tutor_name, 'Ing. Prueba');
     assert.equal(reply.body.stripe_session_id, undefined);
   });
@@ -265,14 +267,14 @@ describe('4. Manipulación de reservas (Bookings)', () => {
     const { profile } = await tutorWithRate(300);
     const student = await register('student');
     const booking = (await call('POST', '/api/entities/Booking', {
-      token: student.token, body: { tutor_id: profile.id, date: futureDate(), hours: 1 },
+      token: student.token, body: { tutor_id: profile.id, date: futureDate(), time: '10:00', hours: 1 },
     })).body;
     const patched = await call('PATCH', `/api/entities/Booking/${booking.id}`, {
       token: student.token,
       body: { total_amount: 1, platform_commission: 0, status: 'confirmed', tutor_id: 'otro', hours: 2 },
     });
     assert.equal(patched.status, 200);
-    assert.equal(patched.body.total_amount, 300);
+    assert.equal(patched.body.total_amount, 345);
     assert.equal(patched.body.status, 'pending');
     assert.equal(patched.body.tutor_id, profile.id);
     assert.equal(patched.body.hours, 1);
@@ -281,7 +283,7 @@ describe('4. Manipulación de reservas (Bookings)', () => {
   it('valida duración, fecha, materia, auto-reserva y un perfil por asesor', async () => {
     const { tutor, profile } = await tutorWithRate(200);
     const student = await register('student');
-    const book = (body: object, token = student.token) => call('POST', '/api/entities/Booking', { token, body });
+    const book = (body: object, token = student.token) => call('POST', '/api/entities/Booking', { token, body: { time: '10:00', ...body } });
     assert.equal((await book({ tutor_id: profile.id, date: futureDate(), hours: 0.01 })).status, 400);
     assert.equal((await book({ tutor_id: profile.id, date: '2001-01-01', hours: 1 })).status, 400);
     assert.equal((await book({ tutor_id: profile.id, date: futureDate(), hours: 1, subject: 'quimica' })).status, 400);
@@ -311,10 +313,10 @@ describe('4. Manipulación de reservas (Bookings)', () => {
     const { profile } = await tutorWithRate(500);
     const student = await register('student');
     const booking = (await call('POST', '/api/entities/Booking', {
-      token: student.token, body: { tutor_id: profile.id, date: futureDate(), hours: 1 },
+      token: student.token, body: { tutor_id: profile.id, date: futureDate(), time: '10:00', hours: 1 },
     })).body;
-    assert.equal(await store.confirmBookingPayment(booking.id, student.id, 'cs_ok', 49_999), 'amount_mismatch', 'monto distinto no confirma');
-    assert.equal(await store.confirmBookingPayment(booking.id, student.id, 'cs_ok', 50_000), 'confirmed');
+    assert.equal(await store.confirmBookingPayment(booking.id, student.id, 'cs_ok', 57_499, 'pi_ok'), 'amount_mismatch', 'monto distinto no confirma');
+    assert.equal(await store.confirmBookingPayment(booking.id, student.id, 'cs_ok', 57_500, 'pi_ok'), 'confirmed');
     assert.equal((await call('DELETE', `/api/entities/Booking/${booking.id}`, { token: student.token })).status, 409);
     assert.equal((await call('PATCH', `/api/entities/Booking/${booking.id}`, { token: student.token, body: { date: futureDate() } })).status, 409);
   });
@@ -323,9 +325,9 @@ describe('4. Manipulación de reservas (Bookings)', () => {
     const { tutor, profile } = await tutorWithRate(300);
     const student = await register('student');
     const booking = (await call('POST', '/api/entities/Booking', {
-      token: student.token, body: { tutor_id: profile.id, date: futureDate(), hours: 1 },
+      token: student.token, body: { tutor_id: profile.id, date: futureDate(), time: '10:00', hours: 1 },
     })).body;
-    assert.equal(await store.confirmBookingPayment(booking.id, student.id, 'cs_paid_tutor', 30_000), 'confirmed');
+    assert.equal(await store.confirmBookingPayment(booking.id, student.id, 'cs_paid_tutor', 34_500, 'pi_paid_tutor'), 'confirmed');
     const blocked = await call('DELETE', `/api/entities/TutorProfile/${profile.id}`, { token: tutor.token });
     assert.equal(blocked.status, 409);
     const mine = await call('GET', `/api/entities/Booking/${booking.id}`, { token: student.token });
@@ -334,7 +336,7 @@ describe('4. Manipulación de reservas (Bookings)', () => {
     // Un perfil con solo solicitudes sin pagar sí se puede borrar; las solicitudes se van con él.
     const other = await tutorWithRate(200);
     const pending = (await call('POST', '/api/entities/Booking', {
-      token: student.token, body: { tutor_id: other.profile.id, date: futureDate(), hours: 1 },
+      token: student.token, body: { tutor_id: other.profile.id, date: futureDate(), time: '10:00', hours: 1 },
     })).body;
     assert.equal((await call('DELETE', `/api/entities/TutorProfile/${other.profile.id}`, { token: other.tutor.token })).status, 204);
     assert.equal((await call('GET', `/api/entities/Booking/${pending.id}`, { token: student.token })).status, 404);
@@ -483,7 +485,7 @@ describe('7. Reglas de progresión controladas por el servidor', () => {
 });
 
 // ---------------------------------------------------------------------------
-describe('8. Stripe: webhook y suscripciones fantasma', () => {
+describe('8. Stripe: webhook firmado y montos del servidor', () => {
   const stripe = new Stripe('sk_test_dummy');
   const secret = 'whsec_test_secret';
   async function send(event: object, signed = true) {
@@ -494,41 +496,10 @@ describe('8. Stripe: webhook y suscripciones fantasma', () => {
     });
     return response.status;
   }
-  const subscriptionEvent = (id: string, type: string, status: string, userId: string, created: number) => ({
-    id, object: 'event', type, created,
-    data: { object: { id: 'sub_123', object: 'subscription', status, customer: 'cus_123', metadata: { user_id: userId } } },
-  });
-
   it('rechaza firmas inválidas o ausentes', async () => {
     assert.equal(await send({ id: 'evt_x', type: 'ping' }, false), 400);
     const response = await fetch(`${baseUrl}/api/stripe/webhook`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
     assert.equal(response.status, 400);
-  });
-
-  it('revoca Premium al cancelarse la suscripción y la reactiva si sigue activa', async () => {
-    const { token, id } = await register();
-    const now = Math.floor(Date.now() / 1000);
-    assert.equal(await send(subscriptionEvent('evt_1', 'customer.subscription.created', 'active', id, now), true), 200);
-    assert.equal((await call('GET', '/api/auth/me', { token })).body.subscription_status, 'premium');
-
-    assert.equal(await send(subscriptionEvent('evt_2', 'customer.subscription.deleted', 'canceled', id, now + 10)), 200);
-    assert.equal((await call('GET', '/api/auth/me', { token })).body.subscription_status, 'free', 'cancelación ⇒ Premium revocado');
-
-    // Un evento viejo que llega tarde no debe revivir Premium.
-    assert.equal(await send(subscriptionEvent('evt_3', 'customer.subscription.updated', 'active', id, now + 5)), 200);
-    assert.equal((await call('GET', '/api/auth/me', { token })).body.subscription_status, 'free', 'evento fuera de orden ignorado');
-  });
-
-  it('es idempotente por event.id y conserva Premium en past_due (periodo de gracia)', async () => {
-    const { token, id } = await register();
-    const now = Math.floor(Date.now() / 1000);
-    await send(subscriptionEvent('evt_10', 'customer.subscription.updated', 'past_due', id, now));
-    assert.equal((await call('GET', '/api/auth/me', { token })).body.subscription_status, 'premium');
-    await send(subscriptionEvent('evt_11', 'customer.subscription.updated', 'unpaid', id, now + 1));
-    assert.equal((await call('GET', '/api/auth/me', { token })).body.subscription_status, 'free');
-    // Reenvío exacto del evento 10 (reintento de Stripe) no cambia nada.
-    await send(subscriptionEvent('evt_10', 'customer.subscription.updated', 'past_due', id, now));
-    assert.equal((await call('GET', '/api/auth/me', { token })).body.subscription_status, 'free');
   });
 
   it('el checkout de reserva usa el monto del servidor y exige configuración', async () => {

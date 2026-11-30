@@ -7,6 +7,7 @@ import { askProfeBot } from '@/lib/askProfeBot';
 import { SUBJECTS } from '@/data/subjects';
 import { currentTerm } from '@/lib/launch';
 import { Button } from '@/components/ui/button';
+import PlansPanel from '@/components/monetization/PlansPanel';
 
 const MAX_SIDE = 1568; // lado mayor que lee el modelo sin reescalar (≈ 1,600 tokens por foto)
 
@@ -34,6 +35,7 @@ export default function StuckPanel({ initialSubject }) {
   const [professorId, setProfessorId] = useState(null);
   const [state, setState] = useState('idle'); // idle | uploading | done
   const [error, setError] = useState('');
+  const [paywall, setPaywall] = useState(false); // se acabaron las fotos del día: ofrecer el Pase de esta materia
   const [result, setResult] = useState(null);
   const [rated, setRated] = useState(null);
   const [followUps, setFollowUps] = useState([]);
@@ -52,6 +54,7 @@ export default function StuckPanel({ initialSubject }) {
   const upload = async (file) => {
     if (!file) return;
     setError('');
+    setPaywall(false);
     setState('uploading');
     setResult(null);
     setRated(null);
@@ -62,6 +65,7 @@ export default function StuckPanel({ initialSubject }) {
       setState('done');
     } catch (e) {
       setError(e.message || 'No se pudo analizar la foto.');
+      setPaywall(e.code === 'ai_photo_quota');
       setState('idle');
     } finally {
       if (input.current) input.current.value = '';
@@ -123,6 +127,12 @@ export default function StuckPanel({ initialSubject }) {
         </Button>
       </div>
       {error && <p className="text-sm text-destructive">{error}</p>}
+      {paywall && (
+        <div className="rounded-xl border border-border p-4 space-y-3">
+          <div className="font-semibold">¿Tu parcial es esta semana? No te quedes atorado hasta mañana.</div>
+          <PlansPanel key={subject} subjectId={subject} compact />
+        </div>
+      )}
 
       {result && (
         <div className="space-y-4">
@@ -133,7 +143,9 @@ export default function StuckPanel({ initialSubject }) {
               ¿Te sirvió?
               <button aria-label="Sí me sirvió" onClick={() => rate(true)} className={`p-1.5 rounded-lg ${rated === true ? 'bg-verde-500/20 text-verde-400' : 'hover:bg-secondary'}`}><ThumbsUp className="w-4 h-4" /></button>
               <button aria-label="No me sirvió" onClick={() => rate(false)} className={`p-1.5 rounded-lg ${rated === false ? 'bg-destructive/20 text-destructive' : 'hover:bg-secondary'}`}><ThumbsDown className="w-4 h-4" /></button>
-              {typeof result.remaining === 'number' && <span className="ml-auto">Te quedan {result.remaining} fotos hoy.</span>}
+              {typeof result.remaining === 'number' && (
+                <span className="ml-auto">Te quedan {result.remaining} fotos hoy · <Link to={`/planes?subject=${subject}`} className="underline">Planes</Link></span>
+              )}
             </div>
           </div>
 
