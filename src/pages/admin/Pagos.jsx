@@ -35,6 +35,8 @@ export default function AdminPagos() {
   };
   const reconcile = (sessionId) => run(() => api.admin.reconcile(sessionId),
     (r) => (r.ok ? 'Entregado: el acceso quedó activo.' : `Stripe dice: ${r.stripe_status} / ${r.payment_status}. Sin entregar (${r.reason}).`));
+  /** Lo que mueve dinero pide la contraseña (la misma caja de "Reembolso manual"). */
+  const withPassword = (fn, ok) => (password ? run(() => fn(password), ok) : setError('Escribe tu contraseña abajo, en "Reembolso manual".'));
   const refund = (row) => {
     if (!password) return setError('Escribe tu contraseña para reembolsar.');
     if (!window.confirm(`¿Reembolsar completo ${mxn(row.amount_cents)} a ${row.email}?`)) return undefined;
@@ -79,7 +81,7 @@ export default function AdminPagos() {
               <Button size="sm" variant="ghost" onClick={() => refund({ type: 'booking', id: b.id, amount_cents: Math.round(Number(b.total_amount) * 100), email: b.email })}>
                 <Undo2 className="w-3.5 h-3.5 mr-1" /> Reembolsar
               </Button>
-              <Button size="sm" variant="outline" onClick={() => run(() => api.admin.release(b.id), (r) => (r.paid ? 'Pago liberado al asesor.' : 'Liberado; el pago sale en la siguiente ronda.'))}>
+              <Button size="sm" variant="outline" onClick={() => withPassword((pw) => api.admin.release(b.id, pw), (r) => (r.paid ? 'Pago liberado al asesor.' : 'Liberado; el pago sale en la siguiente ronda.'))}>
                 Se impartió: pagar al asesor
               </Button>
             </span>
@@ -110,7 +112,7 @@ export default function AdminPagos() {
               {!b.payouts_enabled && <span className="text-destructive"> · el asesor no tiene cobros activos</span>}
             </span>
             {b.status === 'cancelled' && (
-              <Button size="sm" variant="outline" onClick={() => run(() => api.admin.retryTransfer(b.id), () => 'Transferencia enviada.')}>
+              <Button size="sm" variant="outline" onClick={() => withPassword((pw) => api.admin.retryTransfer(b.id, pw), () => 'Transferencia enviada.')}>
                 <RefreshCw className="w-3.5 h-3.5 mr-1" /> Reintentar transferencia
               </Button>
             )}
@@ -121,7 +123,7 @@ export default function AdminPagos() {
       <section className="space-y-2">
         <h2 className="text-xl font-semibold">Reembolso manual</h2>
         <p className="text-xs text-muted-foreground">Reembolso total. Para la política de 48 h del Pase o un asesor que no se presentó.</p>
-        <Input type="password" autoComplete="current-password" placeholder="Tu contraseña (se pide para cada reembolso)" value={password}
+        <Input type="password" autoComplete="current-password" placeholder="Tu contraseña (la piden reembolsar, liberar y reintentar)" value={password}
           onChange={(e) => setPassword(e.target.value)} className="max-w-sm" />
         {data.refundable.map((r) => (
           <div key={r.id} className="panel p-3 flex flex-wrap items-center justify-between gap-2 text-sm">

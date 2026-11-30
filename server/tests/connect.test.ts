@@ -330,9 +330,12 @@ describe('Fase 6: "el asesor no se presentó"', () => {
       assert.equal((await call('POST', `/api/bookings/${bookingId}/confirm`, student.token)).status, 409);
 
       const admin = await adminUser();
+      assert.equal((await call('POST', `/api/admin/bookings/${bookingId}/release`, admin.token, { password: 'mala' })).status, 403);
+      assert.equal(transfers.length, before, 'sin la contraseña no se paga');
+      const pw = { password: 'Sup3rSecret!' };
       const [a, b] = await Promise.all([
-        call('POST', `/api/admin/bookings/${bookingId}/release`, admin.token),
-        call('POST', `/api/admin/bookings/${bookingId}/release`, admin.token),
+        call('POST', `/api/admin/bookings/${bookingId}/release`, admin.token, pw),
+        call('POST', `/api/admin/bookings/${bookingId}/release`, admin.token, pw),
       ]);
       assert.deepEqual([a.status, b.status].sort(), [200, 409]);
       assert.equal(transfers.length, before + 1, 'liberar paga una sola vez');
@@ -374,9 +377,11 @@ describe('Fase 6: "el asesor no se presentó"', () => {
     await call('POST', `/api/bookings/${lateCancel.bookingId}/cancel`, lateCancel.student.token);
     failTransfers = false;
     const before = transfers.length;
-    assert.equal((await call('POST', `/api/admin/bookings/${lateCancel.bookingId}/retry-transfer`, admin.token)).status, 200);
+    assert.equal((await call('POST', `/api/admin/bookings/${lateCancel.bookingId}/retry-transfer`, admin.token, { password: 'mala' })).status, 403);
+    assert.equal(transfers.length, before, 'sin la contraseña no se transfiere');
+    assert.equal((await call('POST', `/api/admin/bookings/${lateCancel.bookingId}/retry-transfer`, admin.token, { password: 'Sup3rSecret!' })).status, 200);
     assert.equal(transfers.at(-1)?.amount, 7_500);
     assert.equal(transfers.length, before + 1);
-    assert.equal((await call('POST', `/api/admin/bookings/${lateCancel.bookingId}/retry-transfer`, admin.token)).status, 409, 'ya se pagó');
+    assert.equal((await call('POST', `/api/admin/bookings/${lateCancel.bookingId}/retry-transfer`, admin.token, { password: 'Sup3rSecret!' })).status, 409, 'ya se pagó');
   });
 });

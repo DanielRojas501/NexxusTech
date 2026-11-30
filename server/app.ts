@@ -105,6 +105,7 @@ import {
 } from './store.js';
 import {
   adminCourseSchema,
+  adminPasswordSchema,
   adminRefundSchema,
   adminTutorSchema,
   eventSchema,
@@ -198,6 +199,15 @@ async function requireAdmin(req: Request, res: Response, next: NextFunction) {
   if (user.role !== 'admin') return res.status(403).json({ error: 'No tienes permiso para esto.' });
   req.userId = user.id;
   return next();
+}
+
+/**
+ * Reautenticación para las acciones de admin que mueven dinero (reembolsar, liberar un pago, reintentar
+ * una transferencia): una sesión robada de admin no basta para sacar dinero.
+ */
+async function adminPasswordOk(req: Request, password: string): Promise<boolean> {
+  const admin = await findUserById(req.userId!);
+  return verifyPasswordOrDummy(password, admin?.password_hash);
 }
 
 function sendAuthResponse(res: Response, user: UserRecord) {
@@ -683,10 +693,8 @@ export function createApp() {
   /** Reembolso total manual. Exige la contraseña del admin: un panel con botón de reembolso es un blanco. */
   app.post('/api/admin/payments/refund', requireAdmin, limits.checkout, asyncRoute(async (req, res) => {
     const input = parseBody(adminRefundSchema, requestData(req));
+    if (!(await adminPasswordOk(req, input.password))) return res.status(403).json({ error: 'Contraseña incorrecta.' });
     const admin = (await findUserById(req.userId!))!;
-    if (!(await verifyPasswordOrDummy(input.password, admin.password_hash))) {
-      return res.status(403).json({ error: 'Contraseña incorrecta.' });
-    }
     const stripe = getStripe();
     if (!stripe) return res.status(503).json({ error: 'Los pagos no están configurados.' });
     // El estado se reclama primero (revoca el acceso y bloquea el pago al asesor); si Stripe falla, se regresa.
@@ -709,6 +717,8 @@ export function createApp() {
 
   /** "No se presentó" que el admin resuelve a favor del asesor: se le paga en seguida. */
   app.post('/api/admin/bookings/:id/release', requireAdmin, limits.checkout, asyncRoute(async (req, res) => {
+    const { password } = parseBody(adminPasswordSchema, requestData(req));
+    if (!(await adminPasswordOk(req, password))) return res.status(403).json({ error: 'Contraseña incorrecta.' });
     const id = String(req.params.id);
     if (!(await releaseReported(id))) return res.status(409).json({ error: 'Esta asesoría no está por resolver.' });
     await logAdminAction(req.userId!, 'release_payout', { type: 'booking', id });
@@ -716,6 +726,8 @@ export function createApp() {
     return res.json({ ok: true, paid });
   }));
   app.post('/api/admin/bookings/:id/retry-transfer', requireAdmin, limits.checkout, asyncRoute(async (req, res) => {
+    const { password } = parseBody(adminPasswordSchema, requestData(req));
+    if (!(await adminPasswordOk(req, password))) return res.status(403).json({ error: 'Contraseña incorrecta.' });
     const id = String(req.params.id);
     if (!(await retryLatePayout(id))) return res.status(409).json({ error: 'No hay transferencia pendiente para esta asesoría.' });
     await logAdminAction(req.userId!, 'retry_transfer', { type: 'booking', id });

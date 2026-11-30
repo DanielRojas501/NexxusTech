@@ -222,8 +222,8 @@ const admin = {
   reconcile: (sessionId) => request('/admin/payments/reconcile', { method: 'POST', body: { session_id: sessionId } }),
   refund: (type, id, password) => request('/admin/payments/refund', { method: 'POST', body: { type, id, password } }),
   funnel: () => request('/admin/funnel'),
-  release: (id) => request(`/admin/bookings/${encodeURIComponent(id)}/release`, { method: 'POST', body: {} }),
-  retryTransfer: (id) => request(`/admin/bookings/${encodeURIComponent(id)}/retry-transfer`, { method: 'POST', body: {} }),
+  release: (id, password) => request(`/admin/bookings/${encodeURIComponent(id)}/release`, { method: 'POST', body: { password } }),
+  retryTransfer: (id, password) => request(`/admin/bookings/${encodeURIComponent(id)}/retry-transfer`, { method: 'POST', body: { password } }),
   actions: () => request('/admin/actions'),
 };
 

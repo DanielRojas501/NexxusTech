@@ -320,7 +320,8 @@ export const adminTutorSchema = z.object({ verified: z.boolean().optional(), act
   .strict()
   .refine((v) => v.verified !== undefined || v.active !== undefined, 'Nada que cambiar.');
 export const adminCourseSchema = z.object({ verified: z.boolean() }).strict();
-/** Reembolsar exige volver a escribir la contraseña del admin. */
+/** Toda acción de admin que mueve dinero exige volver a escribir la contraseña. */
+export const adminPasswordSchema = z.object({ password: z.string().min(1).max(128) }).strict();
 export const adminRefundSchema = z.object({
   type: z.enum(['purchase', 'booking']),
   id: uuid,
