@@ -38,8 +38,8 @@ import {
   logAdminAction,
   paymentsOverview,
   recentAdminActions,
-  refundablePaymentIntent,
-  revokeByPaymentIntent,
+  claimAdminRefund,
+  revertAdminRefund,
   saveParcialSurvey,
   setTutorCourseVerified,
   setTutorFlags,
@@ -627,14 +627,20 @@ export function createApp() {
     }
     const stripe = getStripe();
     if (!stripe) return res.status(503).json({ error: 'Los pagos no están configurados.' });
-    const pi = await refundablePaymentIntent(input.type, input.id);
-    if (!pi) return res.status(409).json({ error: 'Eso ya no se puede reembolsar desde aquí.' });
-    const refund = await stripe.refunds.create(
-      { payment_intent: pi, metadata: { reason: 'admin', admin_id: admin.id, [`${input.type}_id`]: input.id } },
-      { idempotencyKey: `admin-refund:${input.id}` },
-    );
-    await revokeByPaymentIntent(pi, 'refunded'); // sin esperar al webhook (que hace lo mismo)
-    await logAdminAction(admin.id, 'refund', { type: input.type, id: input.id }, { refund_id: refund.id, payment_intent: pi });
+    // El estado se reclama primero (revoca el acceso y bloquea el pago al asesor); si Stripe falla, se regresa.
+    const claim = await claimAdminRefund(input.type, input.id);
+    if (!claim) return res.status(409).json({ error: 'Eso ya no se puede reembolsar desde aquí.' });
+    let refund: Stripe.Refund;
+    try {
+      refund = await stripe.refunds.create(
+        { payment_intent: claim.pi, metadata: { reason: 'admin', admin_id: admin.id, [`${input.type}_id`]: input.id } },
+        { idempotencyKey: `admin-refund:${input.id}` },
+      );
+    } catch (error) {
+      await revertAdminRefund(input.type, input.id, claim.previous);
+      throw error;
+    }
+    await logAdminAction(admin.id, 'refund', { type: input.type, id: input.id }, { refund_id: refund.id, payment_intent: claim.pi });
     return res.json({ ok: true, refund_id: refund.id });
   }));
 

@@ -1109,7 +1109,9 @@ export function updateRecord(
 export async function getPayableBooking(id: string, userId: string): Promise<RecordData | null> {
   if (!UUID.test(id)) return null;
   const [record] = await db.query(
-    "SELECT * FROM bookings WHERE id = $1 AND created_by_id = $2 AND status IN ('pending', 'awaiting_payment')",
+    // Con un asesor desactivado ya no se abre un cobro nuevo.
+    `SELECT b.* FROM bookings b JOIN tutor_profiles t ON t.id = b.tutor_id
+     WHERE b.id = $1 AND b.created_by_id = $2 AND b.status IN ('pending', 'awaiting_payment') AND t.active`,
     [id, userId],
   );
   return (record as RecordData | undefined) ?? null;
@@ -1467,14 +1469,20 @@ export async function adminTutors(): Promise<Row[]> {
   );
 }
 
-export async function setTutorFlags(tutorId: string, flags: { verified?: boolean; active?: boolean }): Promise<boolean> {
-  if (!UUID.test(tutorId)) return false;
-  const rows = await db.query(
-    `UPDATE tutor_profiles SET verified = coalesce($2, verified), active = coalesce($3, active), updated_date = now()
-     WHERE id = $1 RETURNING id`,
-    [tutorId, flags.verified ?? null, flags.active ?? null],
-  );
-  return rows.length > 0;
+export function setTutorFlags(tutorId: string, flags: { verified?: boolean; active?: boolean }): Promise<boolean> {
+  if (!UUID.test(tutorId)) return Promise.resolve(false);
+  return db.tx(async (q) => {
+    const rows = await q(
+      `UPDATE tutor_profiles SET verified = coalesce($2, verified), active = coalesce($3, active), updated_date = now()
+       WHERE id = $1 RETURNING id`,
+      [tutorId, flags.verified ?? null, flags.active ?? null],
+    );
+    // Desactivar cierra lo que no tiene dinero de por medio; lo pagado se atiende desde "Pagos".
+    if (rows.length && flags.active === false) {
+      await q("UPDATE bookings SET status = 'declined', updated_date = now() WHERE tutor_id = $1 AND status IN ('requested', 'pending')", [tutorId]);
+    }
+    return rows.length > 0;
+  });
 }
 
 export async function setTutorCourseVerified(tutorId: string, subjectId: string, verified: boolean): Promise<boolean> {
@@ -1518,13 +1526,24 @@ export async function paymentsOverview() {
   return { stuck, disputed, payouts, refundable };
 }
 
-/** payment_intent de algo que todavía se puede reembolsar completo. */
-export async function refundablePaymentIntent(type: 'purchase' | 'booking', id: string): Promise<string | null> {
+/**
+ * Reclama un reembolso manual ANTES de llamar a Stripe: el estado pasa a `refunded` con un UPDATE
+ * condicional. claimPayout exige `completed`, así que el reembolso y el pago al asesor se excluyen.
+ */
+export async function claimAdminRefund(type: 'purchase' | 'booking', id: string): Promise<{ pi: string; previous: string } | null> {
   if (!UUID.test(id)) return null;
-  const [row] = type === 'purchase'
-    ? await db.query("SELECT stripe_payment_intent_id AS pi FROM purchases WHERE id = $1 AND status = 'active'", [id])
-    : await db.query("SELECT stripe_payment_intent_id AS pi FROM bookings WHERE id = $1 AND status IN ('confirmed', 'completed')", [id]);
-  return (row?.pi as string | undefined) ?? null;
+  const table = type === 'purchase' ? 'purchases' : 'bookings';
+  const from = type === 'purchase' ? "('active')" : "('confirmed', 'completed')";
+  const [row] = await db.query(
+    `UPDATE ${table} x SET status = 'refunded' FROM (SELECT id, status FROM ${table} WHERE id = $1 FOR UPDATE) old
+     WHERE x.id = old.id AND old.status IN ${from} AND x.stripe_payment_intent_id IS NOT NULL
+     RETURNING x.stripe_payment_intent_id AS pi, old.status AS previous`,
+    [id],
+  );
+  return row ? { pi: row.pi, previous: row.previous } : null;
+}
+export async function revertAdminRefund(type: 'purchase' | 'booking', id: string, previous: string): Promise<void> {
+  await db.query(`UPDATE ${type === 'purchase' ? 'purchases' : 'bookings'} SET status = $2 WHERE id = $1 AND status = 'refunded'`, [id, previous]);
 }
 
 /** Embudo por semana (últimas 12) y la encuesta "¿pasaste el parcial?". */

@@ -245,3 +245,33 @@ describe('Fase 4: cancelación', () => {
     assert.equal(await status(bookingId), 'confirmed');
   });
 });
+
+describe('Fase 5: reembolso de admin contra pago al asesor', () => {
+  it('reembolsar y confirmar a la vez: solo uno de los dos mueve dinero', async () => {
+    const { tutor, student, bookingId } = await paidBooking();
+    await startNow(bookingId);
+    await call('POST', `/api/tutor/bookings/${bookingId}/complete`, tutor.token);
+    const admin = await register();
+    await db.query("UPDATE users SET role = 'admin' WHERE id = $1", [admin.id]);
+    const [t0, r0] = [transfers.length, refunds.length];
+    const [refund, confirm] = await Promise.all([
+      call('POST', '/api/admin/payments/refund', admin.token, { type: 'booking', id: bookingId, password: 'Sup3rSecret!' }),
+      call('POST', `/api/bookings/${bookingId}/confirm`, student.token),
+    ]);
+    assert.equal((transfers.length - t0) + (refunds.length - r0), 1, `refund ${refund.status}, confirm ${confirm.status}`);
+    assert.deepEqual([refund.status, confirm.status].sort(), [200, 409]);
+  });
+
+  it('un asesor desactivado: sus solicitudes sin pagar se cierran y no se abre un cobro nuevo', async () => {
+    const tutor = await register();
+    const profile = await call('POST', '/api/entities/TutorProfile', tutor.token, { full_name: 'Ing. Baja', subjects_offered: ['fisica-dinamica'], hourly_rate: 150 });
+    await sendAccountUpdated((await call('POST', '/api/tutor/connect', tutor.token)).body.url.split('/').pop());
+    const student = await register();
+    const booking = await call('POST', '/api/entities/Booking', student.token, { tutor_id: profile.body.id, date: futureDate(), time: '10:00', hours: 1 });
+    await store.setTutorFlags(profile.body.id, { active: false });
+    assert.equal(await status(booking.body.id), 'declined');
+    await db.query("UPDATE bookings SET status = 'pending' WHERE id = $1", [booking.body.id]); // aun si quedara una
+    const checkout = await call('POST', '/api/functions/createCheckoutSession', student.token, { kind: 'booking', booking_id: booking.body.id });
+    assert.equal(checkout.status, 404);
+  });
+});
