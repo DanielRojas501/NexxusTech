@@ -14,7 +14,8 @@ export function track(name) {
       method: 'POST',
       keepalive: true,
       headers: { 'Content-Type': 'application/json', ...(token && { Authorization: `Bearer ${token}` }) },
-      body: JSON.stringify({ name, anon_id: anonId() }),
+      // ?ref= (fb, wa, reto): de dónde llegó la visita. El servidor ignora cualquier otro valor.
+      body: JSON.stringify({ name, anon_id: anonId(), ref: new URLSearchParams(window.location.search).get('ref')?.slice(0, 40) || undefined }),
     }).catch(() => {});
   } catch {
     // sin localStorage o sin red: el embudo no es motivo para romper la página

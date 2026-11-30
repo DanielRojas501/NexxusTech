@@ -2,8 +2,9 @@ import { useRef, useState } from 'react';
 import { Bot, CheckCircle2, Lightbulb, Zap } from 'lucide-react';
 import { parseNum, isClose } from '@/lib/check';
 import { openProfeBot } from '@/lib/askProfeBot';
+import ReportError, { ReviewedBy } from '@/components/feedback/ReportError';
 
-export default function ExerciseItem({ ex, n, onCorrect }) {
+export default function ExerciseItem({ ex, n, contentId, review, onCorrect }) {
   const [val, setVal] = useState('');
   const [status, setStatus] = useState('idle');
   const [tries, setTries] = useState(0);
@@ -62,6 +63,12 @@ export default function ExerciseItem({ ex, n, onCorrect }) {
             </div>
             {reveal && <p className="font-mono">Respuesta: {isChoice ? ex.options[ex.answer] : ex.answer}</p>}
           </div>
+        </div>
+      )}
+      {contentId && (
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+          <ReviewedBy review={review} />
+          <ReportError contentId={contentId} />
         </div>
       )}
     </div>

@@ -110,7 +110,7 @@ describe('Fase 6: métricas del embudo', () => {
       userId, JSON.stringify({ kind: 'pass', subject_id: 'quimica-general' }),
     ]);
 
-    const report = await funnelReport();
+    const report = await funnelReport('2026-2');
     const firstHint = report.firstHint[0];
     assert.ok(firstHint.users >= 1);
     const [mine] = await db.query(
@@ -134,5 +134,68 @@ describe('Fase 6: retención de events', () => {
     await purgeOldEvents();
     const rows = await db.query("SELECT anon_id FROM events WHERE anon_id IN ('anon_old_000001', 'anon_new_000001')");
     assert.deepEqual(rows.map((r) => r.anon_id), ['anon_new_000001']);
+  });
+});
+
+describe('Fase 7: de dónde llegan y oferta', () => {
+  it('?ref= de la lista se guarda; uno inventado se ignora pero la visita cuenta', async () => {
+    assert.equal((await call('POST', '/api/events', undefined, { name: 'landing_view', anon_id: 'anon_ref_fb_01', ref: 'fb' })).status, 204);
+    assert.equal((await call('POST', '/api/events', undefined, { name: 'landing_view', anon_id: 'anon_ref_xx_01', ref: 'x'.repeat(300) })).status, 204);
+    const rows = await db.query("SELECT anon_id, props FROM events WHERE anon_id IN ('anon_ref_fb_01', 'anon_ref_xx_01') ORDER BY anon_id");
+    assert.deepEqual(rows.map((r) => r.props), [{ ref: 'fb' }, {}]);
+
+    await call('POST', '/api/auth/register', undefined, { email: 'reffb@example.com', password: 'Sup3rSecret!', accept_terms: true, anon_id: 'anon_ref_fb_01' });
+    const { funnelReport } = await import('../store.js');
+    const fb = (await funnelReport('2026-2')).refs.find((r) => r.ref === 'fb');
+    assert.ok(fb && fb.signups >= 1 && fb.visitors >= 1);
+  });
+
+  it('cobertura, asesores por materia y profe, tiempo de respuesta y retención en semana de parcial', async () => {
+    const { funnelReport } = await import('../store.js');
+    const term = '2026-2';
+    const reg = async (email: string) => {
+      const r = await call('POST', '/api/auth/register', undefined, { email, password: 'Sup3rSecret!', accept_terms: true });
+      await db.query('UPDATE users SET email_verified_at = now() WHERE email = $1', [email]);
+      return { token: r.body.token as string, id: r.body.user.id as string };
+    };
+    const [covered] = await db.query("INSERT INTO professors (full_name, status) VALUES ('Ing. Cubierto F7', 'approved') RETURNING id");
+    const [bare] = await db.query("INSERT INTO professors (full_name, status) VALUES ('Ing. Sin Formato F7', 'approved') RETURNING id");
+    const past = new Date(Date.now() - 3 * 864e5).toISOString().slice(0, 10);
+    await db.query(
+      `INSERT INTO eval_formats (professor_id, subject_id, term, weight_exam, weight_homework, weight_project, weight_other,
+         num_parciales, exam_type, allows_formula_sheet, allows_calculator, parcial_dates, status)
+       VALUES ($1, 'ecuaciones-diferenciales', $2, 100, 0, 0, 0, 1, 'abierto', 'no', 'no', ARRAY[$3]::date[], 'approved')`,
+      [covered.id, term, past],
+    );
+    const a = await reg('f7a@example.com');
+    const b = await reg('f7b@example.com');
+    await db.query("INSERT INTO user_courses (user_id, subject_id, professor_id, term) VALUES ($1, 'ecuaciones-diferenciales', $2, $4), ($3, 'ecuaciones-diferenciales', $5, $4)", [a.id, covered.id, b.id, term, bare.id]);
+    // a subió foto de la materia 2 días antes del parcial; b no tiene formato con fechas.
+    await db.query("INSERT INTO events (name, user_id, props, created_at) VALUES ('photo_uploaded', $1, $2, $3::date - 2)", [
+      a.id, JSON.stringify({ subject_id: 'ecuaciones-diferenciales' }), past,
+    ]);
+
+    // Un asesor con la materia y ese profe, y una solicitud que rechaza.
+    const t = await reg('f7tutor@example.com');
+    const profile = await call('POST', '/api/entities/TutorProfile', t.token, { full_name: 'Ing. Oferta', subjects_offered: ['ecuaciones-diferenciales'], hourly_rate: 150 });
+    await call('POST', '/api/tutor/courses', t.token, { subject_id: 'ecuaciones-diferenciales', professor_id: covered.id, term_taken: null, grade: 90 });
+    // Solicitud sin pago hecha hace 3 h (en este archivo el cobro está prendido: se siembra directo).
+    const [booking] = await db.query(
+      `INSERT INTO bookings (created_by_id, tutor_id, tutor_name, subject, date, hours, total_amount, platform_commission, status, created_date)
+       VALUES ($1, $2, 'Ing. Oferta', 'ecuaciones-diferenciales', current_date + 7, 1, 150, 0, 'requested', now() - interval '3 hours') RETURNING id`,
+      [a.id, profile.body.id],
+    );
+    assert.equal((await call('POST', `/api/tutor/bookings/${booking.id}/decline`, t.token, {})).status, 200);
+    const [first] = await db.query('SELECT responded_at FROM bookings WHERE id = $1', [booking.id]);
+    assert.ok(first.responded_at, 'rechazar es responder');
+
+    const report = await funnelReport(term);
+    const ed = report.coverage.find((r) => r.subject_id === 'ecuaciones-diferenciales')!;
+    assert.ok(ed.pairs >= 2 && ed.covered >= 1 && ed.covered < ed.pairs, JSON.stringify(ed));
+    const supply = report.tutorSupply.find((r) => r.subject_id === 'ecuaciones-diferenciales' && r.professor_name === 'Ing. Cubierto F7')!;
+    assert.equal(supply.tutors, 1);
+    assert.ok(report.responseTime.some((w) => Number(w.median_hours) >= 2.9), JSON.stringify(report.responseTime));
+    const ret = report.parcialRetention.find((r) => r.subject_id === 'ecuaciones-diferenciales')!;
+    assert.ok(ret.student_parciales >= 1 && ret.active_before >= 1, JSON.stringify(ret));
   });
 });

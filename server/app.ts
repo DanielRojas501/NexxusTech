@@ -31,7 +31,10 @@ import { LAUNCH_SUBJECT_IDS, LAUNCH_SUBJECT_NAMES, TERM_PATTERN, currentTerm } f
 import { getStripe, handleStripeEvent, fulfillCheckoutSession, refundWentThrough, stripePrices } from './stripeService.js';
 import {
   appendConversation,
+  adminContent,
   adminTutors,
+  publicReviews,
+  reviewContent,
   bumpTokenVersion,
   releaseReported,
   reportNoShow,
@@ -105,6 +108,8 @@ import {
 } from './store.js';
 import {
   adminCourseSchema,
+  contentReviewSchema,
+  REF_SOURCES,
   adminPasswordSchema,
   adminRefundSchema,
   adminTutorSchema,
@@ -631,8 +636,9 @@ export function createApp() {
 
   /** Embudo (Fase 5): el cliente solo registra la visita; con sesión se liga a la cuenta. */
   app.post('/api/events', limits.events, optionalAuth, asyncRoute(async (req, res) => {
-    const { name, anon_id: anonId } = parseBody(eventSchema, requestData(req));
-    await trackEvent(name, { userId: req.userId, anonId });
+    const { name, anon_id: anonId, ref } = parseBody(eventSchema, requestData(req));
+    const source = (REF_SOURCES as readonly string[]).includes(ref ?? '') ? { ref } : {};
+    await trackEvent(name, { userId: req.userId, anonId }, source);
     return res.status(204).end();
   }));
 
@@ -734,7 +740,21 @@ export function createApp() {
     return res.json({ ok: true });
   }));
 
-  app.get('/api/admin/funnel', requireAdmin, asyncRoute(async (_req, res) => res.json(await funnelReport())));
+  app.get('/api/admin/funnel', requireAdmin, asyncRoute(async (_req, res) => res.json(await funnelReport(currentTerm()))));
+
+  // ---- Fase 7: revisión de contenido ------------------------------------------
+  app.get('/api/admin/content', requireAdmin, asyncRoute(async (_req, res) => res.json(await adminContent())));
+  app.post('/api/admin/content/:id/review', requireAdmin, limits.writes, asyncRoute(async (req, res) => {
+    const { tutor_id: tutorId } = parseBody(contentReviewSchema, requestData(req));
+    const id = String(req.params.id);
+    const result = await reviewContent(req.userId!, id, tutorId);
+    if (result === 'no_content') return res.status(404).json({ error: 'Ese contenido no existe.' });
+    if (result === 'not_eligible') {
+      return res.status(409).json({ error: 'El asesor debe estar verificado y tener esta materia con kárdex verificado.' });
+    }
+    await logAdminAction(req.userId!, 'review_content', { type: 'content', id }, { tutor_id: tutorId });
+    return res.json({ ok: true });
+  }));
 
   // ===========================================================================
   // "Me atoré" (Fase 3): foto del ejercicio → paso donde falló → pista. La imagen solo vive en
@@ -807,6 +827,13 @@ export function createApp() {
     // "Primera duda resuelta" (decisión 4 de la Fase 5): una pista con 👍.
     if (helpful) await trackEvent('hint_helpful', { userId: req.userId }, { conversation_id: conversationId });
     return res.json({ ok: true });
+  }));
+
+  /** "Revisado por" vigente de una materia (Fase 7). Público: solo el nombre del perfil de asesor. */
+  app.get('/api/content/reviews', asyncRoute(async (req, res) => {
+    const subjectId = typeof req.query.subject_id === 'string' ? req.query.subject_id : '';
+    if (!(LAUNCH_SUBJECT_IDS as readonly string[]).includes(subjectId)) return res.status(400).json({ error: 'Materia no disponible.' });
+    return res.json(await publicReviews(subjectId));
   }));
 
   // Asesores que llevaron la materia (primero con ese profe). Público, sin datos de la cuenta.

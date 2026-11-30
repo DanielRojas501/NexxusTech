@@ -14,6 +14,7 @@ import {
   priceBooking,
 } from './pricing.js';
 import { passWindow, planFor, quotaFor, trialWindow, type Plan, type PlanPurchase } from './entitlements.js';
+import { CONTENT } from '../src/lib/contentIds.js';
 import { localDay, recordActivity, shiftDays, type StreakState } from '../src/lib/streakRules.js';
 
 // ---------------------------------------------------------------------------
@@ -476,8 +477,6 @@ const PUBLIC_FORMAT = "f.status = 'approved' AND p.status = 'approved'";
 export const REPORTS_TO_HIDE = 3;
 /** Tope de reportes abiertos por persona: nadie puede inundar la cola de moderación. */
 const MAX_OPEN_REPORTS_PER_USER = 20;
-/** Ids de ejercicio ("materia:módulo:ejercicio"); no hay tabla, así que al menos se valida la forma. */
-const EXERCISE_ID = /^[a-z0-9-]{1,40}(:[a-z0-9-]{1,40}){0,3}$/;
 /** Tope de capturas sin revisar por persona: evita que alguien llene la cola de moderación. */
 const MAX_PENDING_PER_USER = 10;
 
@@ -582,7 +581,8 @@ export function createReport(
       const status = table === 'tutor_profiles' ? '' : "AND status = 'approved'";
       const [target] = await q(`SELECT id FROM ${table} WHERE id = $1 ${status} FOR UPDATE`, [targetId]);
       if (!target) throw notFound();
-    } else if (!EXERCISE_ID.test(targetId)) {
+    } else if (!CONTENT.has(targetId)) {
+      // Ejercicio, simulador o problema en vivo: solo ids que existen en src/data (Fase 7).
       throw notFound();
     }
     await q(
@@ -619,7 +619,12 @@ export async function moderationQueue() {
        FROM content_reports WHERE status = 'open' GROUP BY target_type, target_id ORDER BY count DESC, first_at LIMIT 200`,
     ),
   ]);
-  return { formats, professors, reports };
+  // Reportes de contenido (Fase 7): con lo que dice el ejercicio, para corregirlo sin buscarlo.
+  const withContent = reports.map((r) => {
+    const entry = r.target_type === 'exercise' ? CONTENT.get(r.target_id) : undefined;
+    return entry ? { ...r, content: { label: entry.label, subject_id: entry.subjectId, kind: entry.kind, text: entry.text } } : r;
+  });
+  return { formats, professors, reports: withContent };
 }
 
 const FORMAT_ACTIONS = { approve: 'approved', reject: 'rejected', withdraw: 'withdrawn' } as const;
@@ -771,7 +776,7 @@ export async function listTutorBookings(userId: string): Promise<Row[]> {
 export async function declineTutorBooking(userId: string, bookingId: string): Promise<boolean> {
   if (!UUID.test(bookingId)) return false;
   const rows = await db.query(
-    `UPDATE bookings b SET status = 'declined', updated_date = now() FROM tutor_profiles t
+    `UPDATE bookings b SET status = 'declined', responded_at = coalesce(b.responded_at, now()), updated_date = now() FROM tutor_profiles t
      WHERE b.id = $1 AND b.tutor_id = t.id AND t.created_by_id = $2 AND b.status = 'requested' RETURNING b.id`,
     [bookingId, userId],
   );
@@ -1208,7 +1213,7 @@ export async function setTutorPayouts(accountId: string, enabled: boolean): Prom
 export async function markBookingCompleted(tutorUserId: string, bookingId: string): Promise<boolean> {
   if (!UUID.test(bookingId)) return false;
   const rows = await db.query(
-    `UPDATE bookings b SET status = 'completed', completed_at = now(), updated_date = now() FROM tutor_profiles t
+    `UPDATE bookings b SET status = 'completed', completed_at = now(), responded_at = coalesce(b.responded_at, now()), updated_date = now() FROM tutor_profiles t
      WHERE b.id = $1 AND b.tutor_id = t.id AND t.created_by_id = $2 AND b.status = 'confirmed' AND b.scheduled_at <= now()
      RETURNING b.id`,
     [bookingId, tutorUserId],
@@ -1279,7 +1284,11 @@ export function claimCancellation(bookingId: string, userId: string): Promise<Ca
     const full = !byStudent || startsIn >= FULL_REFUND_NOTICE_MS;
     const refundCents = full ? totalCents : Math.round(totalCents * LATE_CANCEL_REFUND_RATE);
     const payoutCents = full ? 0 : Math.round(b.tutor_payout_cents * LATE_CANCEL_REFUND_RATE);
-    await updateColumns(q, 'bookings', b.id, { status: 'cancelled', cancelled_at: new Date().toISOString(), refund_cents: refundCents });
+    await updateColumns(q, 'bookings', b.id, {
+      status: 'cancelled', cancelled_at: new Date().toISOString(), refund_cents: refundCents,
+      // Que el asesor cancele también es responder (decisión 4 de la Fase 7).
+      ...(!byStudent && !b.responded_at && { responded_at: new Date().toISOString() }),
+    });
     return { id: b.id, refundCents, payoutCents, paymentIntentId: b.stripe_payment_intent_id, accountId: b.stripe_account_id };
   });
 }
@@ -1561,8 +1570,8 @@ export async function revertAdminRefund(type: 'purchase' | 'booking', id: string
 }
 
 /** Embudo por semana (últimas 12) y la encuesta "¿pasaste el parcial?". */
-export async function funnelReport() {
-  const [weeks, surveys, firstHint, trials, passBySubject] = await Promise.all([
+export async function funnelReport(term: string) {
+  const [weeks, surveys, firstHint, trials, passBySubject, coverage, tutorSupply, responseTime, parcialRetention, refs] = await Promise.all([
     db.query('SELECT week, visitas, registros, primera_duda_resuelta, pagos FROM funnel_weekly ORDER BY week DESC LIMIT 12'),
     db.query(
       `SELECT subject_id, term, count(*)::int AS answers, count(*) FILTER (WHERE passed)::int AS passed
@@ -1592,8 +1601,61 @@ export async function funnelReport() {
          AND e.props->>'subject_id' = p.subject_id
        GROUP BY 1 ORDER BY 1`,
     ),
+    // Fase 7. Cobertura de Cátedra: de los pares materia × profe que declararon los alumnos este semestre,
+    // cuántos tienen un formato aprobado.
+    db.query(
+      `SELECT c.subject_id, count(*)::int AS pairs,
+         count(*) FILTER (WHERE EXISTS (SELECT 1 FROM eval_formats f WHERE f.subject_id = c.subject_id
+           AND f.professor_id = c.professor_id AND f.status = 'approved'))::int AS covered
+       FROM (SELECT DISTINCT subject_id, professor_id FROM user_courses WHERE term = $1 AND professor_id IS NOT NULL) c
+       JOIN professors p ON p.id = c.professor_id AND p.status = 'approved'
+       GROUP BY 1 ORDER BY 1`,
+      [term],
+    ),
+    // Asesores activos (con correo verificado) por materia y profe con que la llevaron.
+    db.query(
+      `SELECT c.subject_id, coalesce(p.full_name, '(sin profe)') AS professor_name, count(*)::int AS tutors,
+         count(*) FILTER (WHERE c.verified)::int AS verified
+       FROM tutor_courses c JOIN tutor_profiles t ON t.id = c.tutor_id AND t.active
+       JOIN users u ON u.id = t.created_by_id AND u.email_verified_at IS NOT NULL
+       LEFT JOIN professors p ON p.id = c.professor_id
+       GROUP BY 1, 2 ORDER BY 1, 3 DESC`,
+    ),
+    // Tiempo de respuesta del asesor: mediana en horas desde la solicitud, por semana.
+    db.query(
+      `SELECT date_trunc('week', created_date) AS week, count(*)::int AS requests, count(responded_at)::int AS answered,
+         round((percentile_cont(0.5) WITHIN GROUP (ORDER BY extract(epoch FROM responded_at - created_date))
+           FILTER (WHERE responded_at IS NOT NULL) / 3600)::numeric, 1) AS median_hours
+       FROM bookings WHERE status <> 'pending' AND status <> 'awaiting_payment'
+       GROUP BY 1 ORDER BY 1 DESC LIMIT 12`,
+    ),
+    // Retención por semana de parciales: alumno × parcial ya pasado de su profe (mi parcial), y si subió
+    // una foto de esa materia en los 7 días previos.
+    db.query(
+      `WITH p AS (
+         SELECT c.user_id, c.subject_id, d AS parcial
+         FROM user_courses c
+         JOIN LATERAL (SELECT f.parcial_dates FROM eval_formats f
+                       WHERE f.professor_id = c.professor_id AND f.subject_id = c.subject_id AND f.status = 'approved'
+                       ORDER BY (f.term = c.term) DESC, f.created_date DESC LIMIT 1) f ON true
+         CROSS JOIN LATERAL unnest(f.parcial_dates) AS d
+         WHERE c.term = $1 AND d IS NOT NULL AND d < current_date)
+       SELECT subject_id, count(*)::int AS student_parciales,
+         count(*) FILTER (WHERE EXISTS (SELECT 1 FROM events e WHERE e.user_id = p.user_id AND e.name = 'photo_uploaded'
+           AND e.props->>'subject_id' = p.subject_id AND e.created_at >= p.parcial - 7 AND e.created_at < p.parcial))::int AS active_before
+       FROM p GROUP BY 1 ORDER BY 1`,
+      [term],
+    ),
+    // De dónde llegan: visitas y registros por ?ref= (la visita queda ligada a la cuenta al registrarse).
+    db.query(
+      `SELECT v.props->>'ref' AS ref, count(DISTINCT coalesce(v.user_id::text, v.anon_id))::int AS visitors,
+         count(DISTINCT s.user_id)::int AS signups
+       FROM events v LEFT JOIN events s ON s.user_id = v.user_id AND s.name = 'signup'
+       WHERE v.name = 'landing_view' AND v.props ? 'ref'
+       GROUP BY 1 ORDER BY 3 DESC`,
+    ),
   ]);
-  return { weeks, surveys, firstHint, trials, passBySubject };
+  return { weeks, surveys, firstHint, trials, passBySubject, coverage, tutorSupply, responseTime, parcialRetention, refs };
 }
 
 /** Una respuesta por materia y semestre; la segunda no cambia nada. */
@@ -1659,4 +1721,63 @@ export async function bumpTokenVersion(userId: string): Promise<void> {
 /** Retención de `events` (decisión 4 de la Fase 6): 13 meses. */
 export async function purgeOldEvents(): Promise<number> {
   return (await db.query("DELETE FROM events WHERE created_at < now() - interval '13 months' RETURNING id")).length;
+}
+
+// ---- Fase 7: "revisado por" ------------------------------------------------
+export const contentHash = (text: string) => createHash('sha256').update(text).digest('hex');
+
+/**
+ * Un admin registra que un asesor revisó un ejercicio o la ficha de un simulador. El asesor debe estar
+ * verificado, activo y tener ESA materia con kárdex verificado: el distintivo no dice nada que no se comprobó.
+ */
+export async function reviewContent(adminId: string, contentId: string, tutorId: string): Promise<'ok' | 'no_content' | 'not_eligible'> {
+  const entry = CONTENT.get(contentId);
+  if (!entry || entry.kind === 'live') return 'no_content';
+  if (!UUID.test(tutorId)) return 'not_eligible';
+  const [eligible] = await db.query(
+    `SELECT 1 FROM tutor_profiles t JOIN tutor_courses c ON c.tutor_id = t.id AND c.subject_id = $2 AND c.verified
+     WHERE t.id = $1 AND t.verified AND t.active`,
+    [tutorId, entry.subjectId],
+  );
+  if (!eligible) return 'not_eligible';
+  await db.query(
+    `INSERT INTO content_reviews (content_id, subject_id, content_hash, tutor_id, reviewed_by) VALUES ($1, $2, $3, $4, $5)
+     ON CONFLICT (content_id) DO UPDATE SET content_hash = EXCLUDED.content_hash, tutor_id = EXCLUDED.tutor_id,
+       reviewed_by = EXCLUDED.reviewed_by, reviewed_at = now()`,
+    [contentId, entry.subjectId, contentHash(entry.text), tutorId, adminId],
+  );
+  return 'ok';
+}
+
+/** Revisiones vigentes de una materia (el contenido no cambió desde que se revisó). Sin correos. */
+export async function publicReviews(subjectId: string): Promise<Array<{ content_id: string; tutor_name: string; reviewed_at: string }>> {
+  const rows = await db.query(
+    `SELECT r.content_id, r.content_hash, r.reviewed_at, t.full_name AS tutor_name
+     FROM content_reviews r JOIN tutor_profiles t ON t.id = r.tutor_id WHERE r.subject_id = $1`,
+    [subjectId],
+  );
+  return rows
+    .filter((r) => CONTENT.has(r.content_id) && contentHash(CONTENT.get(r.content_id)!.text) === r.content_hash)
+    .map(({ content_id, tutor_name, reviewed_at }) => ({ content_id, tutor_name, reviewed_at }));
+}
+
+/** Panel: cada ejercicio y simulador con su estado de revisión, y quién puede revisar cada materia. */
+export async function adminContent() {
+  const [reviews, reviewers] = await Promise.all([
+    db.query(
+      `SELECT r.content_id, r.content_hash, r.reviewed_at, t.full_name AS tutor_name, t.active AS tutor_active
+       FROM content_reviews r JOIN tutor_profiles t ON t.id = r.tutor_id`,
+    ),
+    db.query(
+      `SELECT c.subject_id, t.id, t.full_name FROM tutor_courses c JOIN tutor_profiles t ON t.id = c.tutor_id
+       WHERE c.verified AND t.verified AND t.active ORDER BY t.full_name`,
+    ),
+  ]);
+  const byId = new Map(reviews.map((r) => [r.content_id as string, r]));
+  const items = [...CONTENT.values()].filter((e) => e.kind !== 'live').map((e) => {
+    const r = byId.get(e.id);
+    const status = !r ? 'none' : r.content_hash === contentHash(e.text) ? 'ok' : 'stale';
+    return { id: e.id, subject_id: e.subjectId, kind: e.kind, label: e.label, status, tutor_name: r?.tutor_name ?? null, tutor_active: r?.tutor_active ?? null, reviewed_at: r?.reviewed_at ?? null };
+  });
+  return { items, reviewers };
 }

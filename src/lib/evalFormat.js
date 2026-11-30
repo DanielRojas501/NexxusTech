@@ -20,6 +20,7 @@ export const REPORT_REASONS = {
   desactualizado: 'Ya cambió este semestre',
   opinion_personal: 'Contiene una opinión sobre la persona',
   datos_personales: 'Expone datos personales',
+  error_contenido: 'Error en el contenido',
   otro: 'Otro motivo',
 };
 

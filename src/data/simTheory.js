@@ -40,7 +40,7 @@ export const THEORY = {
       { sym: 'Z_1, Z_2', desc: 'Número de dientes del engrane motriz y conducido' },
       { sym: 'm', desc: 'Módulo (define el tamaño del diente, en mm)' },
       { sym: 'r_p', desc: 'Radio primitivo: $r_p = mZ/2$' },
-      { sym: '\\omega', desc: 'Velocidad angular (RPM)' },
+      { sym: '\\omega', desc: 'Velocidad angular (rad/s); desde RPM: $\\omega = 2\\pi \\cdot \\text{RPM}/60$' },
       { sym: 'T', desc: 'Torque transmitido (N·m)' },
     ],
     notes: [

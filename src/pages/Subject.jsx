@@ -15,6 +15,7 @@ import ProfeBot from '@/components/tutor/ProfeBot';
 import ToolsHUD from '@/components/hud/ToolsHUD';
 import TheoryPanel from '@/components/sims/TheoryPanel';
 import EvalConfigPanel from '@/components/subject/EvalConfigPanel';
+import { contentReviews } from '@/api/apiClient';
 
 const trigger = 'data-[state=active]:bg-primary data-[state=active]:text-primary-foreground rounded-lg px-4';
 
@@ -22,7 +23,13 @@ export default function Subject() {
   const { id } = useParams();
   const { user, checkUserAuth } = useAuth();
   const [done, setDone] = useState(0);
+  const [reviews, setReviews] = useState({}); // content_id → { tutor_name, reviewed_at }
   const subject = getSubject(id);
+
+  useEffect(() => {
+    if (!subject) return;
+    contentReviews(subject.id).then((list) => setReviews(Object.fromEntries(list.map((r) => [r.content_id, r])))).catch(() => {});
+  }, [subject?.id]);
 
   useEffect(() => {
     if (user?.id && subject) getSubjectDone(user.id, subject.id).then(setDone).catch(() => {});
@@ -66,13 +73,13 @@ export default function Subject() {
           <TabsTrigger value="criterio" className={trigger}>Criterio del profe</TabsTrigger>
         </TabsList>
         <TabsContent value="lecciones" className="mt-6 space-y-6">
-          {subject.modules.map((m, i) => <ModuleLesson key={m.title} module={m} index={i} subjectName={subject.name} onExerciseCorrect={handleExerciseCorrect} />)}
+          {subject.modules.map((m, i) => <ModuleLesson key={m.title} module={m} index={i} subjectId={subject.id} subjectName={subject.name} reviews={reviews} onExerciseCorrect={handleExerciseCorrect} />)}
         </TabsContent>
         {Sim && (
           <TabsContent value="simulador" className="mt-6">
             <div className="grid xl:grid-cols-[minmax(0,1fr)_340px] gap-4 items-start">
               <Sim />
-              <TheoryPanel theoryKey={subject.sim} />
+              <TheoryPanel theoryKey={subject.sim} review={reviews[`sim:${subject.sim}`]} />
             </div>
           </TabsContent>
         )}

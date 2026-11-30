@@ -37,6 +37,9 @@ before(() => {
     if (mail.kind === 'reset') sentEmails.push({ to: mail.to, resetUrl: mail.link });
   });
   server = createApp().listen(0);
+  // Las pruebas que lanzan procesos tardan más que los 5 s de keep-alive de Node: sin esto, fetch reutiliza
+  // un socket que el servidor ya cerró y la siguiente petición falla con ECONNRESET.
+  server.keepAliveTimeout = 60_000;
   baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 });
 after(() => server.close());

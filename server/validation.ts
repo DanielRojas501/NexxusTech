@@ -308,7 +308,12 @@ export function firstIssueMessage(error: z.ZodError): string {
 export const eventSchema = z.object({
   name: z.enum(['landing_view'], { error: 'Evento no permitido.' }),
   anon_id: anonId.optional(),
+  ref: z.string().max(500).optional(), // ?ref= de la URL; fuera de REF_SOURCES se ignora sin rechazar la visita
 }).strict();
+/** De dónde llega una visita (decisión 3 de la Fase 7). */
+export const REF_SOURCES = ['fb', 'wa', 'reto'] as const;
+
+export const contentReviewSchema = z.object({ tutor_id: uuid }).strict();
 
 export const surveySchema = z.object({
   subject_id: z.enum(LAUNCH_SUBJECT_IDS),

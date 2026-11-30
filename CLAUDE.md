@@ -15,5 +15,5 @@ Follow the instructions in `AGENTS.md`.
 - **Cátedra NO reseña profes:** solo "formato de evaluación" con campos factuales estructurados.
 - **Materias de lanzamiento:** Física General / Dinámica (`fisica-dinamica`), Química (`quimica-general`) y Ecuaciones Diferenciales (`ecuaciones-diferenciales`). El resto queda oculto.
 - **Validación de mercado:** hecha. No planear fases ni tareas para validarla.
-- **Plan de trabajo:** `docs/plan.md` (fases 0-6, en ese orden).
+- **Plan de trabajo:** `docs/plan.md` (fases 0-7, en ese orden).
 - **Proyecto no oficial del TecNM:** nunca usar logos oficiales.

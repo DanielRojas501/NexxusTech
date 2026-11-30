@@ -212,8 +212,13 @@ const billing = {
 
 export const getPublicConfig = () => request('/config');
 
+/** "Revisado por" vigente de una materia (Fase 7). */
+export const contentReviews = (subjectId) => request(`/content/reviews${query({ subject_id: subjectId })}`);
+
 /** Panel de admin (Fase 5). El servidor exige role = 'admin' en todo /api/admin/*. */
 const admin = {
+  content: () => request('/admin/content'),
+  review: (contentId, tutorId) => request(`/admin/content/${encodeURIComponent(contentId)}/review`, { method: 'POST', body: { tutor_id: tutorId } }),
   tutors: () => request('/admin/tutors'),
   setTutor: (id, flags) => request(`/admin/tutors/${encodeURIComponent(id)}`, { method: 'POST', body: flags }),
   setCourse: (id, subjectId, verified) =>

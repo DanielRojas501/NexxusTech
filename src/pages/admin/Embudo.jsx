@@ -79,6 +79,44 @@ export default function AdminEmbudo() {
         </div>
       </section>
 
+      <section className="grid md:grid-cols-2 gap-6 text-sm">
+        <div className="space-y-2">
+          <h2 className="text-base font-semibold">Cobertura de Cátedra</h2>
+          <p className="text-xs text-muted-foreground">Pares materia × profe que declararon los alumnos este semestre, con formato aprobado.</p>
+          <ul className="font-mono space-y-1">
+            {data.coverage.map((r) => <li key={r.subject_id}>{subjectName(r.subject_id)}: {r.covered}/{r.pairs} ({pct(r.covered, r.pairs)})</li>)}
+          </ul>
+        </div>
+        <div className="space-y-2">
+          <h2 className="text-base font-semibold">Retención en semana de parcial</h2>
+          <p className="text-xs text-muted-foreground">Alumno × parcial ya pasado: subió foto de esa materia en los 7 días previos.</p>
+          <ul className="font-mono space-y-1">
+            {data.parcialRetention.map((r) => <li key={r.subject_id}>{subjectName(r.subject_id)}: {r.active_before}/{r.student_parciales} ({pct(r.active_before, r.student_parciales)})</li>)}
+          </ul>
+        </div>
+        <div className="space-y-2">
+          <h2 className="text-base font-semibold">Asesores por materia y profe</h2>
+          <p className="text-xs text-muted-foreground">Activos y con correo verificado; entre paréntesis, con kárdex verificado.</p>
+          <ul className="font-mono space-y-1">
+            {data.tutorSupply.map((r) => <li key={`${r.subject_id}-${r.professor_name}`}>{subjectName(r.subject_id)} · {r.professor_name}: {r.tutors} ({r.verified})</li>)}
+          </ul>
+        </div>
+        <div className="space-y-2">
+          <h2 className="text-base font-semibold">Respuesta de asesores</h2>
+          <p className="text-xs text-muted-foreground">Mediana en horas hasta rechazar, cancelar o marcar impartida, por semana de la solicitud.</p>
+          <ul className="font-mono space-y-1">
+            {data.responseTime.map((r) => <li key={r.week}>{weekLabel(r.week)}: {r.median_hours ?? '—'} h · {r.answered}/{r.requests} respondidas</li>)}
+          </ul>
+        </div>
+        <div className="space-y-2">
+          <h2 className="text-base font-semibold">De dónde llegan</h2>
+          <p className="text-xs text-muted-foreground">Visitas y registros por enlace con ?ref= (fb, wa, reto).</p>
+          <ul className="font-mono space-y-1">
+            {data.refs.map((r) => <li key={r.ref}>{r.ref}: {r.signups} registros de {r.visitors} visitas ({pct(r.signups, r.visitors)})</li>)}
+          </ul>
+        </div>
+      </section>
+
       <section className="space-y-3">
         <h2 className="text-xl font-semibold">¿Pasaste el parcial?</h2>
         <p className="text-xs text-muted-foreground">Autodeclarado: léelo como tendencia, no como dato exacto.</p>

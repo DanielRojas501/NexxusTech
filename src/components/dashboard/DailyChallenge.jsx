@@ -49,7 +49,7 @@ export default function DailyChallenge() {
 
   const share = async () => {
     const text = `Ya resolví el reto de hoy de ApoyandoTec (${challenge.subject}) 🔥 ¿Lo sacas tú?`;
-    const url = window.location.origin;
+    const url = `${window.location.origin}/?ref=reto`; // el embudo cuenta los registros que llegan del reto
     try {
       if (navigator.share) await navigator.share({ title: 'Reto del día · ApoyandoTec', text, url });
       else await navigator.clipboard.writeText(`${text} ${url}`);

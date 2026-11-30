@@ -14,7 +14,7 @@ Fecha: 2026-11-28 · Rama base: `fix/build-y-guinda` (commit `0e75b08`) · Fuent
 ## Dependencias
 
 ```
-Fase 0 ──► Fase 1 ──► Fase 2 ──► Fase 3 ──► Fase 4 ──► Fase 5 ──► Fase 6
+Fase 0 ──► Fase 1 ──► Fase 2 ──► Fase 3 ──► Fase 4 ──► Fase 5 ──► Fase 6 ──► Fase 7
   │                     │          ▲          ▲
   │                     └─ profes ─┘          │
   ├─ A-2 (checkout ligado, reembolso) ────────┤  no se cobra Pase de Parcial sin A-2
@@ -841,6 +841,117 @@ ALTER TABLE events ADD CONSTRAINT events_name_check CHECK (name IN ('landing_vie
 
 ---
 
+## Fase 7 · Confianza académica y métricas de oferta ✅ HECHA (2026-11-29)
+
+**Decisiones tomadas (valores por defecto):** marca "revisado" un admin a nombre de un asesor verificado con esa materia verificada; el alumno ve el nombre del perfil y la fecha; `?ref=` sin incentivos (`fb`, `wa`, `reto`); "respondió" = rechazar, cancelar o marcar impartida.
+
+**Lo que cambió respecto a lo planeado:**
+- **Ids de contenido:** `src/lib/contentIds.ts` arma los ids desde `subjectsMath.js`, `subjectsScience.js` y `simTheory.js`, que son JS sin dependencias; para que el servidor los lea, `tsconfig.server.json` ahora tiene `allowJs`. `liveProblems.js` depende de alias del frontend, así que sus ids viven en una lista corta (`LIVE_PROBLEM_IDS`) y `test:launch` comprueba que coincide con el archivo. Formato: `<materia>:m<módulo>:e<ejercicio>` (desde 0), `sim:<simulador>` y `live:<problema>`.
+- **El hash** es sha-256 de `enunciado | respuesta` del ejercicio, o de la ficha de teoría completa del simulador, con espacios normalizados. Los problemas en vivo se reportan pero no se revisan (son paramétricos).
+- **"Confirmar una reserva pagada" no cuenta como respuesta del asesor:** en este flujo la reserva se confirma sola al pagarla. Cuentan rechazar una solicitud, cancelar (cuando cancela el asesor) y marcar impartida.
+- **Cobertura de Cátedra** se mide sobre los pares materia × profe que los alumnos declararon en "Mi parcial" este semestre (es lo que de verdad se busca), no sobre todos los profes.
+- `GET /api/admin/funnel` usa el semestre en curso. La ficha de engranes (`simTheory.js:43`) dice ahora "rad/s; desde RPM: ω = 2π·RPM/60", y la prueba de unidades también verifica el "cada kN equivale a 2 MPa" de la armadura contra el simulador.
+- **Pruebas:** el servidor de `security.test.ts` usa `keepAliveTimeout` de 60 s. Las pruebas que lanzan procesos duran más que los 5 s de Node y la petición siguiente reutilizaba un socket cerrado (`ECONNRESET` intermitente).
+
+**Objetivo:** que un error de contenido se reporte en un clic y se corrija rápido, que cada ejercicio de las 3 materias diga quién lo revisó, y medir lo que la auditoría de producto pide y el embudo todavía no ve: cobertura de Cátedra, oferta de asesores, tiempo de respuesta, retención por semana de parciales y de dónde llegan los registros. Es el riesgo académico de `docs/auditoria-producto.md` ("un solo error así en una captura del grupo de Facebook destruye la credibilidad") y sus "Métricas que faltan" de oferta y distribución.
+
+**Requisitos de entrada:** Fase 5 (moderación, `admin_actions`, `events`) y Fase 6. No depende de las decisiones 6 y 7 de la Fase 4.
+
+**Estado de partida (commit `83ba950`), verificado en el código:**
+- **Reportar un ejercicio:** el servidor ya lo acepta (`reportSchema` admite `target_type: 'exercise'` con id `materia:módulo:ejercicio`) y la cola de Moderación agrupa esos reportes, pero **ninguna pantalla tiene el botón**. Tampoco los simuladores.
+- **"Revisado por":** no existe. Ningún ejercicio tiene registro de revisión humana.
+- **Errores de contenido de la auditoría:** el ×1000 de la armadura, el bloque con fricción y el "coseno directriz" ya están corregidos. Queda `src/data/simTheory.js:43`: la ficha de engranes dice "Velocidad angular (RPM)", pero sus fórmulas $T\omega$ (potencia) y $v_t = \omega r_p$ necesitan rad/s. La tolerancia del 2 % en dinero (`Exam.jsx`) ya no aplica: Ingeniería Económica está oculta.
+- **Métricas:** el embudo mide visita → registro → 👍 → pago, el trial y el Pase por materia. No mide cobertura de Cátedra, asesores por materia y profe, tiempo de respuesta de un asesor (no se guarda cuándo responde), retención por semana del calendario de parciales ni registros que llegan desde un enlace compartido.
+
+**Decisiones tuyas antes de empezar:**
+1. **Quién puede marcar un ejercicio como revisado.** **(def.)** Lo marca un admin desde el panel, a nombre de un asesor verificado que tenga **esa materia** con kárdex verificado (Fase 5). Así el distintivo nunca dice algo que no comprobaste.
+2. **Qué se muestra al alumno.** **(def.)** "Revisado por Ing. X · nov 2026" bajo el ejercicio, solo el nombre del perfil de asesor (nunca su correo). Si el ejercicio cambia en el código, la revisión deja de mostrarse hasta que se vuelva a revisar.
+3. **Enlaces compartidos.** **(def.)** Sin incentivos ni premios: solo `?ref=<origen>` (`fb`, `wa`, `reto`) para saber de dónde llegan los registros. El botón "Compartir" del reto diario lo agrega solo.
+4. **"Respondió" para un asesor.** **(def.)** Rechazar una solicitud, confirmar una reserva pagada o marcarla impartida cuentan como respuesta. No se mide si se escribieron por correo, porque eso pasa fuera de la plataforma.
+
+### 7.1 · Reportar un error en un clic
+
+| Archivo | Cambio |
+|---|---|
+| `src/components/feedback/ReportError.jsx` (nuevo) | Botón pequeño "¿Ves un error?" con los motivos que ya existen (`error_contenido`, `otro`). Llama a `api.catedra.report({ target_type: 'exercise', target_id, reason })`. Sin sesión pide iniciarla (el servidor exige cuenta verificada para que cuente). |
+| `src/pages/Subject.jsx`, `src/components/problems/LiveProblem.jsx`, simuladores | El botón en cada ejercicio (`<materia>:<módulo>:<ejercicio>`), en cada problema en vivo y en el panel de teoría de cada simulador (`sim:<id>`). |
+| `server/store.ts` (`createReport`) | `EXERCISE_ID` también acepta `sim:<id>`. Se valida contra los ids que existen en `src/data` (módulo compartido, como `launch.ts`), no solo contra la forma. |
+| `src/pages/admin/Moderacion.jsx` | Sección "Contenido": reportes de ejercicios y simuladores con el enunciado a la vista y un enlace a la pantalla. "Resolver" y "Descartar" quedan en `admin_actions`. |
+
+### 7.2 · "Revisado por"
+
+| Archivo | Cambio |
+|---|---|
+| `src/lib/contentIds.ts` (nuevo) | Lista de ids de ejercicios y simuladores de las materias de lanzamiento y un `contentHash(id)`: sha-256 del enunciado y la respuesta. Lo usan el servidor y el frontend. |
+| `server/migrations/010_revision_contenido.sql` | Tabla `content_reviews` (abajo). |
+| `server/store.ts`, `server/app.ts` | `POST /api/admin/content/:id/review` con el asesor (debe estar verificado y con la materia verificada). Guarda el hash vigente. `GET /api/content/reviews?subject_id=` (público) devuelve solo las revisiones cuyo hash coincide con el contenido actual, con el nombre del asesor. |
+| `src/pages/admin/Contenido.jsx` (nueva pestaña) | Por materia: ejercicios sin revisar, revisados y "revisión vencida" (el hash cambió), con el asesor que la revisó. |
+| `src/pages/Subject.jsx` | "Revisado por Ing. X · fecha" bajo cada ejercicio revisado. |
+
+### 7.3 · Contenido
+
+| Archivo | Cambio |
+|---|---|
+| `src/data/simTheory.js:43` | "Velocidad angular (rad/s); desde RPM: $\omega = 2\pi \cdot \text{RPM}/60$", igual que en la ficha del motor (línea 17). |
+| `server/tests/launch.test.ts` | Una prueba que recorre las fichas de teoría de las 3 materias y falla si una unidad del texto contradice la que usa su fórmula (las de la auditoría: RPM contra rad/s y MPa contra kN). |
+
+### 7.4 · Métricas de oferta y distribución
+
+| Archivo | Cambio |
+|---|---|
+| `server/migrations/010_revision_contenido.sql` | `bookings.responded_at`; evento nuevo `ref_visit`. |
+| `server/store.ts` | `declineTutorBooking`, `confirmBookingPayment` y `markBookingCompleted` llenan `responded_at` la primera vez. |
+| `src/lib/track.js`, `src/pages/Landing.jsx`, `DailyChallenge.jsx` | `landing_view` lleva `ref` si la URL trae `?ref=` (lista cerrada en el servidor). El botón de compartir el reto agrega `?ref=reto`. |
+| `server/store.ts` (`funnelReport`), `src/pages/admin/Embudo.jsx` | Cuatro tablas más: **cobertura de Cátedra** (% de pares materia × profe aprobado con formato aprobado del semestre); **asesores activos** por materia × profe (con correo verificado, activos y con la materia registrada); **tiempo de respuesta** (mediana de `responded_at − created_date` por semana); **retención por semana de parciales** (de quienes tienen "mi parcial" con fechas, cuántos subieron foto en la semana previa a cada parcial). Y registros por `ref`. |
+
+**Esquema (`010_revision_contenido.sql`):**
+```sql
+CREATE TABLE content_reviews (
+  content_id   text PRIMARY KEY,                       -- 'fisica-dinamica:m1:e2' o 'sim:truss'
+  subject_id   text NOT NULL,
+  content_hash text NOT NULL,                          -- contentHash() del contenido revisado
+  tutor_id     uuid NOT NULL REFERENCES tutor_profiles(id) ON DELETE RESTRICT,
+  reviewed_by  uuid NOT NULL REFERENCES users(id) ON DELETE RESTRICT,  -- el admin que lo registró
+  reviewed_at  timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX content_reviews_subject_idx ON content_reviews (subject_id);
+
+ALTER TABLE bookings ADD COLUMN responded_at timestamptz;
+
+ALTER TABLE events DROP CONSTRAINT events_name_check;
+ALTER TABLE events ADD CONSTRAINT events_name_check CHECK (name IN ('landing_view', 'signup', 'photo_uploaded',
+  'hint_received', 'hint_helpful', 'escalated', 'checkout_started', 'paid', 'parcial_survey', 'csp_violation'));
+-- `ref` va en props de landing_view (lista cerrada en validation.ts); no hace falta otro nombre de evento.
+```
+
+### Criterios de aceptación (Fase 7)
+
+1. Desde cualquier ejercicio, problema en vivo o simulador de las 3 materias, un alumno verificado reporta un error en ≤ 2 clics y el reporte aparece en Moderación → Contenido con el enunciado. Un id inexistente responde 404.
+2. Marcar un ejercicio como revisado exige un asesor verificado con esa materia verificada; si no, 409. Queda en `admin_actions`.
+3. "Revisado por" se ve en el ejercicio y deja de verse si el ejercicio cambia en el código (otro hash), hasta revisarlo otra vez.
+4. El correo del asesor nunca sale en `/api/content/reviews`.
+5. `simTheory.js` ya no dice "RPM" donde la fórmula usa rad/s, y la prueba de unidades falla si se reintroduce.
+6. Embudo muestra cobertura de Cátedra, asesores por materia × profe, tiempo de respuesta, retención por semana de parciales y registros por `ref`, con datos sembrados en la prueba.
+7. `?ref=` con un valor fuera de la lista se ignora (no se guarda) y la visita sí cuenta.
+8. `npm run check` en verde.
+
+### Pruebas (Fase 7)
+
+- `server/tests/content.test.ts` (nuevo): reporte de ejercicio y de simulador; id inexistente 404; revisión con asesor sin la materia verificada da 409; el hash vencido oculta la revisión; sin correo en la respuesta pública; auditoría.
+- `server/tests/events.test.ts`: `ref` en la lista y fuera de ella; las cinco métricas nuevas sobre un recorrido sembrado; `responded_at` se llena una sola vez.
+- `server/tests/launch.test.ts`: unidades de las fichas de teoría.
+
+### Riesgos (Fase 7)
+
+- **El hash depende de la forma del contenido.** Si se reformatea `src/data` sin cambiar el sentido (espacios, comillas), todas las revisiones vencen. El hash se calcula sobre el texto normalizado (sin espacios repetidos) y solo con el enunciado y la respuesta, no con la explicación.
+- **"Revisado por" es una promesa pública.** Un asesor revisa con su nombre; si después se le desactiva, sus revisiones siguen (lo revisado sigue siendo cierto), pero el panel lo marca para decidir si se vuelven a revisar.
+- **Cobertura y retención con poco volumen** se ven ruidosas las primeras semanas. Mostrarlas con el total junto al porcentaje.
+- Esta fase no produce contenido nuevo: las 3 materias siguen con lo que tienen. Lo que sí hace es que el contenido que se agregue llegue con revisión y con una forma de reportar errores.
+
+**Tamaño:** M (≈ 5-7 días).
+
+---
+
 ## Unit economics
 
 Tipo de cambio supuesto: **$18 MXN por US$1**. Todos los precios de proveedores deben verificarse contra su página de precios el día que se fijen los precios propios.
@@ -949,6 +1060,7 @@ La tarifa informal del ITS sale de tu validación de mercado; la tabla usa tres 
 | Fase 2 | Nombre completo o iniciales del profe · qué hacer con los tips existentes · quién modera y en cuánto tiempo · lista de campos |
 | Fase 3 | **Proveedor y modelo de IA** · **conjunto de evaluación con fotos reales** · guardar o no las fotos · cuota de fotos gratis · solicitud a asesor sin pago |
 | Fase 4 | ✅ Precios, cuotas, trial, semestral, comisión y política con los valores por defecto · **pendientes: contador · Connect en México** (bloquean el cobro de asesorías en producción) |
+| Fase 7 | ✅ Revisa un admin a nombre de un asesor verificado · nombre y fecha · `?ref=` sin incentivos · respondió = rechazar, cancelar o impartida |
 | Fase 6 | ✅ Sesión de 24 h, texto con Haiku, retención de 13 meses y plazo de 24 h · **pendiente: ¿exportaste prof_insights?** |
 | Fase 5 | ✅ Admin por SQL, analytics propio y "duda resuelta" = 👍 · **pendiente: cómo se verifica a un asesor** |
 
@@ -1001,6 +1113,15 @@ Lo que las pruebas automáticas no cubren porque necesita Stripe en modo test, c
 6. **Mi parcial:** en el inicio elige un profe con formato aprobado y fechas futuras; debe decir "Faltan N días para tu parcial X".
 7. **Simulacro:** con un profe que no deja calculadora, el botón de calculadora no aparece en el examen.
 8. **Siembra inicial:** antes de anunciarlo, captura y aprueba los profes y formatos de las 3 materias (riesgo de "arranque en frío").
+
+---
+
+## Fase 7: verificación manual
+
+1. **Reportar:** con una cuenta verificada abre una materia y pulsa "¿Ves un error?" en un ejercicio, en la ficha del simulador y en el problema en vivo. Los tres aparecen en Admin → Moderación → Contenido con su texto.
+2. **Revisar:** en Admin → Asesores verifica a un asesor y su materia. En Admin → Contenido marca un ejercicio como revisado a su nombre: en la materia sale "Revisado por …". Si después editas ese ejercicio en `src/data`, al desplegar debe pasar a "Revisión vencida" y dejar de verse.
+3. **Enlaces del grupo:** publica en Facebook el enlace con `?ref=fb` (y `?ref=wa` en WhatsApp). El reto diario ya comparte con `?ref=reto`. En Embudo → "De dónde llegan" se ven visitas y registros por origen.
+4. **Oferta:** con alumnos que ya llenaron "Mi parcial", la cobertura de Cátedra dice qué pares materia × profe faltan por capturar: es la lista de siembra para el grupo.
 
 ---
 

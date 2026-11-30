@@ -249,9 +249,17 @@ describe('Fase 2: reportes', () => {
 
   it('una persona no puede tener más de 20 reportes abiertos ni reportar objetivos inventados', async () => {
     const { token } = await register();
-    const ex = (i: number) => call('POST', '/api/reports', { token, body: { target_type: 'exercise', target_id: `fisica-dinamica:m1:e${i}`, reason: 'error_contenido' } });
-    for (let i = 0; i < 20; i += 1) assert.equal((await ex(i)).status, 201);
-    assert.equal((await ex(99)).status, 429);
+    // Objetivos reales: todo el contenido de lanzamiento (Fase 7: ya no vale cualquier id) y perfiles de asesor.
+    const { CONTENT } = await import('../../src/lib/contentIds.js');
+    const targets: Array<[string, string]> = [...CONTENT.keys()].map((id) => ['exercise', id]);
+    while (targets.length < 21) {
+      const owner = await register();
+      const profile = await call('POST', '/api/entities/TutorProfile', { token: owner.token, body: { full_name: 'Ing. Reportable', subjects_offered: ['calculo'], hourly_rate: 200 } });
+      targets.push(['tutor_profile', profile.body.id]);
+    }
+    const report = ([type, id]: [string, string]) => call('POST', '/api/reports', { token, body: { target_type: type, target_id: id, reason: 'otro' } });
+    for (const target of targets.slice(0, 20)) assert.equal((await report(target)).status, 201, target.join(' '));
+    assert.equal((await report(targets[20])).status, 429);
     const other = await register();
     const bad = (target_type: string, target_id: string) =>
       call('POST', '/api/reports', { token: other.token, body: { target_type, target_id, reason: 'otro' } });
@@ -289,7 +297,7 @@ describe('Fase 2: reportes', () => {
     const { token } = await register();
     assert.equal((await report(token, '00000000-0000-4000-8000-00000000dead')).status, 404);
     assert.equal((await report(token, 'no-es-uuid')).status, 404);
-    const exercise = await call('POST', '/api/reports', { token, body: { target_type: 'exercise', target_id: 'fisica-dinamica:m1:e2', reason: 'error_contenido' } });
+    const exercise = await call('POST', '/api/reports', { token, body: { target_type: 'exercise', target_id: 'fisica-dinamica:m1:e1', reason: 'error_contenido' } });
     assert.equal(exercise.status, 201);
   });
 });

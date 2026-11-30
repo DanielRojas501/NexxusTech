@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-// @ts-expect-error -- módulo JS del frontend sin declaraciones de tipos
 import { solveTrussFEA, stressMPa } from '../../src/components/sims/trussScene.js';
 
 describe('Armadura: esfuerzo en MPa', () => {

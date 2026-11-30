@@ -50,6 +50,7 @@ before(() => {
   });
   for (let i = 0; i < 2; i += 1) {
     const server = createApp().listen(0);
+    server.keepAliveTimeout = 60_000; // ver security.test.ts: las pruebas que lanzan procesos duran más que el keep-alive de 5 s
     servers.push(server);
     urls.push(`http://127.0.0.1:${(server.address() as AddressInfo).port}`);
   }

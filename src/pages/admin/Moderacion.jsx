@@ -32,6 +32,8 @@ export default function Moderacion() {
   };
 
   if (!queue) return <div className="panel py-16 text-center text-sm text-muted-foreground">{error || 'Cargando…'}</div>;
+  const contentReports = queue.reports.filter((r) => r.content);
+  const otherReports = queue.reports.filter((r) => !r.content);
 
   return (
     <div className="space-y-10">
@@ -79,10 +81,30 @@ export default function Moderacion() {
       </section>
 
       <section className="space-y-4">
-        <h2 className="text-xl font-semibold flex items-center gap-2"><Flag className="w-4 h-4" /> Reportes abiertos ({queue.reports.length})</h2>
-        {queue.reports.length === 0 && <p className="text-sm text-muted-foreground">Sin reportes.</p>}
+        <h2 className="text-xl font-semibold flex items-center gap-2"><Flag className="w-4 h-4" /> Contenido ({contentReports.length})</h2>
+        <p className="text-xs text-muted-foreground">Errores reportados en ejercicios, simuladores y problemas en vivo. Corrige el archivo en src/data y marca "Resuelto".</p>
+        {contentReports.length === 0 && <p className="text-sm text-muted-foreground">Sin reportes de contenido.</p>}
         <ul className="space-y-2">
-          {queue.reports.map((r) => (
+          {contentReports.map((r) => (
+            <li key={r.target_id} className="panel p-3 space-y-2 text-sm">
+              <div className="font-medium">{subjectName(r.content.subject_id)} · {r.content.label}</div>
+              <div className="font-mono text-xs text-muted-foreground break-words">{r.content.kind === 'live' ? r.target_id : r.content.text}</div>
+              <div>{r.count} {r.count === 1 ? 'reporte' : 'reportes'}: {r.reasons.map((x) => REPORT_REASONS[x] || x).join(', ')}</div>
+              <div className="flex flex-wrap gap-2">
+                <a href={`/materia/${r.content.subject_id}`} target="_blank" rel="noreferrer" className="text-xs underline self-center">Abrir la materia</a>
+                <Button size="sm" onClick={() => act({ target: 'reports', target_type: 'exercise', target_id: r.target_id, action: 'resolve' })}><Check className="w-4 h-4 mr-1" /> Resuelto</Button>
+                <Button size="sm" variant="ghost" onClick={() => act({ target: 'reports', target_type: 'exercise', target_id: r.target_id, action: 'dismiss' })}>Descartar</Button>
+              </div>
+            </li>
+          ))}
+        </ul>
+      </section>
+
+      <section className="space-y-4">
+        <h2 className="text-xl font-semibold flex items-center gap-2"><Flag className="w-4 h-4" /> Otros reportes ({otherReports.length})</h2>
+        {otherReports.length === 0 && <p className="text-sm text-muted-foreground">Sin reportes.</p>}
+        <ul className="space-y-2">
+          {otherReports.map((r) => (
             <li key={`${r.target_type}:${r.target_id}`} className="panel p-3 space-y-2">
               <div className="text-sm">
                 <span className="font-mono text-xs text-muted-foreground">{r.target_type} · {r.target_id}</span>

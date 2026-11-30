@@ -34,6 +34,7 @@ const Moderacion = lazy(() => import('@/pages/admin/Moderacion'));
 const AdminAsesores = lazy(() => import('@/pages/admin/Asesores'));
 const AdminPagos = lazy(() => import('@/pages/admin/Pagos'));
 const AdminEmbudo = lazy(() => import('@/pages/admin/Embudo'));
+const AdminContenido = lazy(() => import('@/pages/admin/Contenido'));
 import AdminShell from '@/components/admin/AdminShell';
 
 /** Sin sesión: "/" es la landing pública; cualquier otra página de la app pide iniciar sesión. */
@@ -92,6 +93,7 @@ const AuthenticatedApp = () => {
           <Route path="/admin" element={<AdminShell />}>
             <Route path="moderacion" element={<Moderacion />} />
             <Route path="asesores" element={<AdminAsesores />} />
+            <Route path="contenido" element={<AdminContenido />} />
             <Route path="pagos" element={<AdminPagos />} />
             <Route path="embudo" element={<AdminEmbudo />} />
           </Route>

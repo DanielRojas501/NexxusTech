@@ -5,6 +5,7 @@ import { useAuth } from '@/lib/AuthContext';
 const TABS = [
   { to: '/admin/moderacion', label: 'Moderación' },
   { to: '/admin/asesores', label: 'Asesores' },
+  { to: '/admin/contenido', label: 'Contenido' },
   { to: '/admin/pagos', label: 'Pagos' },
   { to: '/admin/embudo', label: 'Embudo' },
 ];
