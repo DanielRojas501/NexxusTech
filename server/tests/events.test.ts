@@ -95,3 +95,44 @@ describe('Fase 5: encuesta "¿pasaste el parcial?"', () => {
     assert.equal((await call('POST', '/api/me/survey', reg.body.token, { subject_id: 'calculo', term: '2026-2', passed: true })).status, 400);
   });
 });
+
+describe('Fase 6: métricas del embudo', () => {
+  it('primera pista útil, trial → pago y Pase por materia sobre un recorrido sembrado', async () => {
+    const { funnelReport } = await import('../store.js');
+    const reg = await call('POST', '/api/auth/register', undefined, { email: 'metrics@example.com', password: 'Sup3rSecret!', accept_terms: true });
+    const userId = reg.body.user.id as string;
+    // signup lo escribió el registro; el 👍 llega 30 min después.
+    await db.query("INSERT INTO events (name, user_id, created_at) VALUES ('hint_helpful', $1, now() + interval '30 minutes')", [userId]);
+    await db.query("UPDATE users SET trial_started_at = now(), trial_ends_at = now() + interval '14 days' WHERE id = $1", [userId]);
+    await trackEvent('photo_uploaded', { userId }, { subject_id: 'quimica-general' });
+    await trackEvent('photo_uploaded', { userId }, { subject_id: 'fisica-dinamica' });
+    await db.query("INSERT INTO events (name, user_id, props, created_at) VALUES ('paid', $1, $2, now() + interval '5 days')", [
+      userId, JSON.stringify({ kind: 'pass', subject_id: 'quimica-general' }),
+    ]);
+
+    const report = await funnelReport();
+    const firstHint = report.firstHint[0];
+    assert.ok(firstHint.users >= 1);
+    const [mine] = await db.query(
+      "SELECT extract(epoch FROM h.created_at - s.created_at) / 60 AS m FROM events s JOIN events h ON h.user_id = s.user_id AND h.name = 'hint_helpful' WHERE s.user_id = $1 AND s.name = 'signup'",
+      [userId],
+    );
+    assert.ok(Math.abs(Number(mine.m) - 30) < 1, 'la mediana sale de la diferencia registro → 👍');
+    const trial = report.trials[0];
+    assert.ok(trial.trials >= 1 && trial.paid >= 1, 'quien empezó el trial y pagó en 30 días cuenta');
+    const quimica = report.passBySubject.find((r) => r.subject_id === 'quimica-general');
+    const fisica = report.passBySubject.find((r) => r.subject_id === 'fisica-dinamica');
+    assert.ok(quimica!.pass_buyers >= 1);
+    assert.equal(fisica!.pass_buyers, 0, 'el Pase de Química no cuenta para Física');
+  });
+});
+
+describe('Fase 6: retención de events', () => {
+  it('borra los eventos de más de 13 meses y conserva el resto', async () => {
+    const { purgeOldEvents } = await import('../store.js');
+    await db.query("INSERT INTO events (name, anon_id, created_at) VALUES ('landing_view', 'anon_old_000001', now() - interval '14 months'), ('landing_view', 'anon_new_000001', now() - interval '12 months')");
+    await purgeOldEvents();
+    const rows = await db.query("SELECT anon_id FROM events WHERE anon_id IN ('anon_old_000001', 'anon_new_000001')");
+    assert.deepEqual(rows.map((r) => r.anon_id), ['anon_new_000001']);
+  });
+});

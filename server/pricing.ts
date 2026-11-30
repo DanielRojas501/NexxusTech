@@ -44,9 +44,13 @@ export const levelFromXp = (xp: number) => Math.floor(xp / LEVEL_STEP) + 1;
 export const XP_REWARDS = { exercise: 15, diagnostic: 50, examPerCorrectAnswer: 10, daily: 25 } as const;
 
 /** Las cuotas diarias por plan viven en server/entitlements.ts (quotaFor); el conteo, en la DB. */
-// ponytail: costo fijo estimado por llamada de texto (gpt-4o-mini ≈ 0.3 centavos); la Fase 3 lo cambia
-// por el costo real calculado con `usage` de cada respuesta, cuando entren las fotos.
-export const AI_CALL_COST_CENTS = 1;
+/**
+ * Cada pregunta de texto reserva su PEOR caso y luego se liquida con el costo real (`usage`), igual que
+ * las fotos. Peor caso = ≈ 4,000 tokens de entrada (reglas + 6 mensajes de historial + ejercicio) y 300
+ * de salida (TEXT_MAX_TOKENS de server/ai.ts) a la tarifa más alta (Opus 5.5), a $18 MXN por dólar ≈
+ * $0.40 MXN. Con Haiku 5.5 lo real es ≈ 1 centavo.
+ */
+export const AI_CALL_COST_CENTS = 40;
 
 /**
  * Cada foto reserva del tope diario el PEOR caso y luego se ajusta al costo real (`usage`): así varias

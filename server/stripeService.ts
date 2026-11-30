@@ -73,7 +73,9 @@ export async function fulfillCheckoutSession(session: Stripe.Checkout.Session): 
       return { ok: false, reason: 'invalid_purchase_session' };
     }
     const result = await activatePurchase(metadata.purchase_id, userId, session.id, session.amount_total, paymentIntentId);
-    if (result === 'activated') await trackEvent('paid', { userId }, { kind: metadata.kind, amount_cents: session.amount_total });
+    if (result === 'activated') {
+      await trackEvent('paid', { userId }, { kind: metadata.kind, subject_id: metadata.subject_id ?? null, amount_cents: session.amount_total });
+    }
     if (result === 'activated' || result === 'already_active') return { ok: true, kind: metadata.kind };
     await refundUnfulfillable(session, `${result}:${metadata.purchase_id}`);
     return { ok: false, reason: result };

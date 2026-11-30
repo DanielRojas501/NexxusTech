@@ -67,6 +67,27 @@ export default function AdminPagos() {
       </section>
 
       <section className="space-y-2">
+        <h2 className="text-xl font-semibold">Por resolver: "no se presentó" ({data.reported.length})</h2>
+        <p className="text-xs text-muted-foreground">El pago al asesor está congelado. Habla con los dos y decide: reembolsa al alumno (abajo, en Reembolso manual) o libera el pago.</p>
+        {data.reported.map((b) => (
+          <div key={b.id} className="panel p-3 flex flex-wrap items-center justify-between gap-2 text-sm">
+            <span>
+              Alumno <a href={`mailto:${b.email}`} className="underline">{b.email}</a> · asesor <a href={`mailto:${b.tutor_email}`} className="underline">{b.tutor_name}</a>
+              {' · '}${Number(b.total_amount).toFixed(2)} · sesión {when(b.scheduled_at)} · reportada {when(b.no_show_reported_at)}
+            </span>
+            <span className="flex gap-2">
+              <Button size="sm" variant="ghost" onClick={() => refund({ type: 'booking', id: b.id, amount_cents: Math.round(Number(b.total_amount) * 100), email: b.email })}>
+                <Undo2 className="w-3.5 h-3.5 mr-1" /> Reembolsar
+              </Button>
+              <Button size="sm" variant="outline" onClick={() => run(() => api.admin.release(b.id), (r) => (r.paid ? 'Pago liberado al asesor.' : 'Liberado; el pago sale en la siguiente ronda.'))}>
+                Se impartió: pagar al asesor
+              </Button>
+            </span>
+          </div>
+        ))}
+      </section>
+
+      <section className="space-y-2">
         <h2 className="text-xl font-semibold">Asesorías en disputa ({data.disputed.length})</h2>
         {data.disputed.map((b) => (
           <div key={b.id} className="panel p-3 flex flex-wrap items-center justify-between gap-2 text-sm">
@@ -80,12 +101,19 @@ export default function AdminPagos() {
 
       <section className="space-y-2">
         <h2 className="text-xl font-semibold">Transferencias pendientes ({data.payouts.length})</h2>
-        <p className="text-xs text-muted-foreground">Las impartidas se pagan solas a las 24 h. Las cancelaciones tardías sin transferencia se pagan a mano desde Stripe.</p>
+        <p className="text-xs text-muted-foreground">Las impartidas se pagan solas a las 24 h. A una cancelación tardía cuya mitad no salió, reintenta la transferencia.</p>
         {data.payouts.map((b) => (
-          <div key={b.id} className="panel p-3 text-sm">
-            {b.tutor_name} · {b.status === 'completed' ? `impartida ${when(b.completed_at)}` : `cancelación tardía ${when(b.cancelled_at)}`}
-            {' · '}{mxn(b.status === 'completed' ? b.tutor_payout_cents : Math.round(b.tutor_payout_cents / 2))}
-            {!b.payouts_enabled && <span className="text-destructive"> · el asesor no tiene cobros activos</span>}
+          <div key={b.id} className="panel p-3 flex flex-wrap items-center justify-between gap-2 text-sm">
+            <span>
+              {b.tutor_name} · {b.status === 'completed' ? `impartida ${when(b.completed_at)}` : `cancelación tardía ${when(b.cancelled_at)}`}
+              {' · '}{mxn(b.status === 'completed' ? b.tutor_payout_cents : Math.round(b.tutor_payout_cents / 2))}
+              {!b.payouts_enabled && <span className="text-destructive"> · el asesor no tiene cobros activos</span>}
+            </span>
+            {b.status === 'cancelled' && (
+              <Button size="sm" variant="outline" onClick={() => run(() => api.admin.retryTransfer(b.id), () => 'Transferencia enviada.')}>
+                <RefreshCw className="w-3.5 h-3.5 mr-1" /> Reintentar transferencia
+              </Button>
+            )}
           </div>
         ))}
       </section>

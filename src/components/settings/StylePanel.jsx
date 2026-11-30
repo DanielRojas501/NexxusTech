@@ -1,11 +1,20 @@
-import { X, Palette, Sun, Moon, Sparkles } from 'lucide-react';
+import { X, Palette, Sun, Moon, Sparkles, LogOut } from 'lucide-react';
+import { api } from '@/api/apiClient';
+import { useAuth } from '@/lib/AuthContext';
 import { PRESETS, VECTOR_COLORS, useTheme } from '@/lib/ThemeContext';
 import { Slider } from '@/components/ui/slider';
 import { Switch } from '@/components/ui/switch';
 
 export default function StylePanel({ open, onClose }) {
   const { prefs, update } = useTheme();
+  const { user } = useAuth();
   if (!open) return null;
+  /** B-7: invalida todos los tokens de la cuenta, incluido el de este dispositivo. */
+  const logoutEverywhere = async () => {
+    if (!window.confirm('¿Cerrar tu sesión en todos tus dispositivos, incluido este?')) return;
+    await api.auth.logoutAll().catch(() => {});
+    window.location.assign('/login');
+  };
 
   return (
     <div className="fixed inset-0 z-[60] flex items-end sm:items-center justify-center p-3 sm:p-6">
@@ -103,6 +112,13 @@ export default function StylePanel({ open, onClose }) {
               </div>
             </div>
           </section>
+          {user && !user.is_guest && (
+            <section className="border-t border-border pt-4">
+              <button onClick={logoutEverywhere} className="flex items-center gap-2 text-sm text-muted-foreground hover:text-destructive">
+                <LogOut className="w-4 h-4" /> Cerrar sesión en todos mis dispositivos
+              </button>
+            </section>
+          )}
         </div>
       </div>
     </div>

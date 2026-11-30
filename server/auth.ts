@@ -13,7 +13,8 @@ const scrypt = promisify(scryptCallback) as (
   keylen: number,
 ) => Promise<Buffer>;
 
-const TOKEN_LIFETIME_SECONDS = 60 * 60 * 24 * 7;
+/** 24 h (B-7, decisión 1 de la Fase 6); la app lo renueva sola mientras se usa (/auth/refresh). */
+export const TOKEN_LIFETIME_SECONDS = 60 * 60 * 24;
 const CLOCK_SKEW_SECONDS = 60;
 const MAX_TOKEN_LENGTH = 2048;
 const ISSUER = 'apoyandotec';

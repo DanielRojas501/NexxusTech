@@ -303,3 +303,80 @@ describe('Fase 5: un error al reembolsar no regresa el estado si el reembolso pu
     }
   });
 });
+
+describe('Fase 6: "el asesor no se presentó"', () => {
+  async function adminUser() {
+    const admin = await register();
+    await db.query("UPDATE users SET role = 'admin' WHERE id = $1", [admin.id]);
+    return admin;
+  }
+
+  it('congela el pago: ni la confirmación ni la ronda de 24 h lo liberan; el admin lo libera una vez', async () => {
+    const { tutor, student, bookingId } = await paidBooking();
+    await startNow(bookingId);
+    await call('POST', `/api/tutor/bookings/${bookingId}/complete`, tutor.token);
+    const before = transfers.length;
+    const [report, confirm] = await Promise.all([
+      call('POST', `/api/bookings/${bookingId}/no-show`, student.token),
+      call('POST', `/api/bookings/${bookingId}/confirm`, student.token),
+    ]);
+    // Uno de los dos gana: o se reportó (y no se pagó) o se pagó (y ya no se puede reportar).
+    assert.deepEqual([report.status, confirm.status].sort(), [200, 409]);
+    if (report.status === 200) {
+      assert.equal(transfers.length, before);
+      await db.query("UPDATE bookings SET completed_at = now() - interval '3 days' WHERE id = $1", [bookingId]);
+      await runDuePayouts();
+      assert.equal(transfers.length, before, 'la ronda automática no paga lo reportado');
+      assert.equal((await call('POST', `/api/bookings/${bookingId}/confirm`, student.token)).status, 409);
+
+      const admin = await adminUser();
+      const [a, b] = await Promise.all([
+        call('POST', `/api/admin/bookings/${bookingId}/release`, admin.token),
+        call('POST', `/api/admin/bookings/${bookingId}/release`, admin.token),
+      ]);
+      assert.deepEqual([a.status, b.status].sort(), [200, 409]);
+      assert.equal(transfers.length, before + 1, 'liberar paga una sola vez');
+      assert.equal(await status(bookingId), 'paid_out');
+      const [log] = await db.query("SELECT action FROM admin_actions WHERE admin_id = $1", [admin.id]);
+      assert.equal(log.action, 'release_payout');
+    } else {
+      assert.equal(transfers.length, before + 1);
+    }
+  });
+
+  it('se puede reportar sin que el asesor la marque; fuera de plazo o antes de la hora, no', async () => {
+    const early = await paidBooking();
+    assert.equal((await call('POST', `/api/bookings/${early.bookingId}/no-show`, early.student.token)).status, 409, 'antes de la hora');
+    await startNow(early.bookingId);
+    assert.equal((await call('POST', `/api/bookings/${early.bookingId}/no-show`, early.tutor.token)).status, 409, 'solo el alumno');
+    assert.equal((await call('POST', `/api/bookings/${early.bookingId}/no-show`, early.student.token)).status, 200);
+    assert.equal((await call('POST', `/api/tutor/bookings/${early.bookingId}/complete`, early.tutor.token)).status, 409, 'el asesor ya no la marca');
+
+    const late = await paidBooking();
+    await db.query("UPDATE bookings SET scheduled_at = now() - interval '25 hours' WHERE id = $1", [late.bookingId]);
+    assert.equal((await call('POST', `/api/bookings/${late.bookingId}/no-show`, late.student.token)).status, 409, 'pasaron 24 h');
+  });
+
+  it('el admin reembolsa una reportada; y reintenta la mitad de una cancelación tardía que falló', async () => {
+    const admin = await adminUser();
+    const { student, bookingId, pi } = await paidBooking();
+    await startNow(bookingId);
+    await call('POST', `/api/bookings/${bookingId}/no-show`, student.token);
+    const listed = (await call('GET', '/api/admin/payments', admin.token)).body.reported.map((b: { id: string }) => b.id);
+    assert.ok(listed.includes(bookingId));
+    assert.equal((await call('POST', '/api/admin/payments/refund', admin.token, { type: 'booking', id: bookingId, password: 'Sup3rSecret!' })).status, 200);
+    assert.equal(refunds.at(-1)?.payment_intent, pi);
+    assert.equal(await status(bookingId), 'refunded');
+
+    const lateCancel = await paidBooking();
+    await db.query("UPDATE bookings SET scheduled_at = now() + interval '2 hours' WHERE id = $1", [lateCancel.bookingId]);
+    failTransfers = true;
+    await call('POST', `/api/bookings/${lateCancel.bookingId}/cancel`, lateCancel.student.token);
+    failTransfers = false;
+    const before = transfers.length;
+    assert.equal((await call('POST', `/api/admin/bookings/${lateCancel.bookingId}/retry-transfer`, admin.token)).status, 200);
+    assert.equal(transfers.at(-1)?.amount, 7_500);
+    assert.equal(transfers.length, before + 1);
+    assert.equal((await call('POST', `/api/admin/bookings/${lateCancel.bookingId}/retry-transfer`, admin.token)).status, 409, 'ya se pagó');
+  });
+});

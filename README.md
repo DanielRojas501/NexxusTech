@@ -117,12 +117,12 @@ El servidor Express sirve el frontend compilado y la API en el **mismo dominio**
    | `TRUST_PROXY` | — | `1` por defecto en producción (necesario para el rate limit detrás del proxy). |
    | `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `STRIPE_PRICE_PASS`, `STRIPE_PRICE_SEMESTER` | si usas pagos | Con Stripe activo en producción, las tres últimas son obligatorias. Los precios son de pago único en MXN. |
    | `SEMESTER_END_DATES` | para vender el semestral | Fechas `YYYY-MM-DD` separadas por coma (calendario del ITS). El Premium semestral vence al final de la siguiente. |
+   | `CSP_MODE` | — | `report-only` por defecto: la Content-Security-Policy solo reporta (a `/api/csp-report`, contadas en `events`). Con `enforce` bloquea. |
    | `BOOKING_PAYMENTS_ENABLED` | — | `false` por defecto en producción: el cobro de asesorías (Stripe Connect) responde 503 hasta activarlo con `true`. |
    | `RESEND_API_KEY`, `MAIL_FROM` | para restablecer contraseña y verificar correo | Sin proveedor, `/forgot-password` responde 503 y nadie puede verificar su correo (Profe Bot queda solo en modo simulado). |
-   | `AI_API_KEY`, `AI_API_URL`, `AI_MODEL` | — | Sin llave, Profe Bot responde en modo simulado. |
-   | `ANTHROPIC_API_KEY`, `STUCK_MODEL` | para "Me atoré" | Sin llave, subir foto responde 503. `STUCK_MODEL` es `claude-sonnet-5-5` por defecto. Antes de cambiar de modelo corre `npm run eval:stuck` con fotos reales. |
+   | `ANTHROPIC_API_KEY`, `STUCK_MODEL`, `TEXT_MODEL` | para Profe Bot | Sin llave, Profe Bot de texto responde en modo simulado y subir foto responde 503. `STUCK_MODEL` (foto) es `claude-sonnet-5-5` y `TEXT_MODEL` (texto) `claude-haiku-5-5` por defecto. Antes de cambiar el de foto corre `npm run eval:stuck` con fotos reales. |
    | `AI_DAILY_BUDGET_MXN` | — | Tope global de gasto en IA por día (50 por defecto). Al llegar, Profe Bot responde en modo simulado hasta el día siguiente. Pon también un límite mensual en el panel del proveedor. |
-3. Build y arranque: `npm ci && npm run build` → `npm start` (`NODE_ENV=production` ya está en el script; cualquier valor distinto de `development`/`test` se trata como producción).
+3. Build y arranque: `npm ci && npm run build` → `npm start`. El build compila el frontend a `dist/` y el servidor a `dist-server/` (con las migraciones); `npm start` corre `node dist-server/server/index.js` con `NODE_ENV=production` (cualquier valor distinto de `development`/`test` se trata como producción). En desarrollo sigue `npm run dev:server` con `tsx`.
 4. Healthcheck: `GET /api/health` (hace `SELECT 1`; responde 503 si la base no contesta en 2 s). `GET /api/live` solo indica que el proceso responde.
 
 ### Webhook de Stripe (necesario para acreditar SPEI y revocar reembolsos)

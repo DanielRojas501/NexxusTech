@@ -4,7 +4,7 @@
  */
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -80,7 +80,7 @@ describe('M-6: migraciones numeradas', () => {
       await db.close(); // PGlite deja la carpeta en estado sucio si el proceso sale sin cerrar
       console.log(JSON.stringify({ versions, users, booking, columns, restrict, insights }));
     `);
-    assert.deepEqual(result.versions, ['001', '002', '003', '004', '005', '006', '007', '008']);
+    assert.deepEqual(result.versions, ['001', '002', '003', '004', '005', '006', '007', '008', '009']);
     assert.equal(result.users, 2, 'los usuarios siguen ahí');
     assert.deepEqual(result.booking, { status: 'confirmed', stripe_session_id: 'cs_old' });
     assert.equal(result.columns, 2, 'las columnas nuevas de users existen');
@@ -96,7 +96,7 @@ describe('M-6: migraciones numeradas', () => {
       await db.close();
       console.log(JSON.stringify({ again, rows }));
     `);
-    assert.deepEqual(result, { again: [], rows: 8 });
+    assert.deepEqual(result, { again: [], rows: 9 });
   });
 
   it('dos arranques simultáneos sobre la misma base aplican cada migración una sola vez', async () => {
@@ -105,7 +105,7 @@ describe('M-6: migraciones numeradas', () => {
     const [a, b] = await Promise.all([migrate(), migrate()]);
     assert.deepEqual([...a, ...b], ['003_rate_limits.sql'], 'solo uno de los dos la aplica');
     const rows = await db.query('SELECT version FROM schema_migrations ORDER BY version');
-    assert.deepEqual(rows.map((r) => r.version), ['001', '002', '003', '004', '005', '006', '007', '008']);
+    assert.deepEqual(rows.map((r) => r.version), ['001', '002', '003', '004', '005', '006', '007', '008', '009']);
   });
 });
 
@@ -147,4 +147,43 @@ describe('M-5: healthcheck', () => {
       server.close();
     }
   });
+});
+
+describe('Fase 6: operación (B-11, B-14, retención)', () => {
+  it('el x-request-id del proxy se respeta y vuelve en la respuesta', async () => {
+    const server = createApp().listen(0);
+    try {
+      const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+      const reply = await fetch(`${url}/api/live`, { headers: { 'x-request-id': 'railway-abc-123' } });
+      assert.equal(reply.headers.get('x-request-id'), 'railway-abc-123');
+      const generated = await fetch(`${url}/api/live`);
+      assert.match(generated.headers.get('x-request-id') ?? '', /^[0-9a-f-]{36}$/);
+    } finally {
+      server.close();
+    }
+  });
+
+  it('el servidor compilado (node, sin tsx) aplica las migraciones', () => {
+    // Dentro del repo (node_modules/.cache): el build necesita resolver las dependencias de node_modules.
+    mkdirSync(join(repoRoot, 'node_modules', '.cache'), { recursive: true });
+    const out = mkdtempSync(join(repoRoot, 'node_modules', '.cache', 'build-'));
+    try {
+      const tsc = spawnSync(process.execPath, [join(repoRoot, 'node_modules', 'typescript', 'bin', 'tsc'), '-p', 'tsconfig.build.json', '--outDir', out], { cwd: repoRoot, encoding: 'utf8' });
+      assert.equal(tsc.status, 0, tsc.stdout + tsc.stderr);
+      const copy = spawnSync(process.execPath, ['scripts/copy-migrations.mjs', out], { cwd: repoRoot, encoding: 'utf8' });
+      assert.equal(copy.status, 0, copy.stderr);
+      const dbUrl = new URL(`file:///${join(out, 'server', 'db.js').replace(/\\/g, '/')}`).href;
+      const run = spawnSync(process.execPath, ['--input-type=module', '-e', `const { db } = await import(${JSON.stringify(dbUrl)});
+        const n = (await db.query('SELECT count(*)::int AS n FROM schema_migrations'))[0].n; await db.close(); console.log(n);`], {
+        cwd: repoRoot,
+        env: { PATH: process.env.PATH ?? '', DOTENV_CONFIG_PATH: 'no-existe.env', NODE_ENV: 'test', JWT_SECRET: 'a'.repeat(48) },
+        encoding: 'utf8',
+      });
+      assert.equal(run.status, 0, run.stderr);
+      assert.equal(Number(run.stdout.trim().split('\n').pop()), 9);
+    } finally {
+      rmSync(out, { recursive: true, force: true });
+    }
+  });
+
 });

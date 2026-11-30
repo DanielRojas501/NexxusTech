@@ -69,6 +69,23 @@ const auth = {
   async me() {
     return request('/auth/me');
   },
+  /** Renueva la sesión (24 h) si le quedan menos de 12 h; la app lo llama al cargar. */
+  async refreshIfNeeded() {
+    const token = getAccessToken();
+    if (!token) return;
+    try {
+      const { exp } = JSON.parse(atob(token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/')));
+      if (exp * 1000 - Date.now() > 12 * 60 * 60 * 1000) return;
+    } catch {
+      return;
+    }
+    saveAuth(await request('/auth/refresh', { method: 'POST', body: {} }));
+  },
+  /** Cierra la sesión en todos los dispositivos (también en este). */
+  async logoutAll() {
+    await request('/auth/logout-all', { method: 'POST', body: {} });
+    clearAccessToken();
+  },
   async updateMe(updates) {
     return request('/auth/me', { method: 'PATCH', body: updates });
   },
@@ -190,6 +207,7 @@ const billing = {
   myPlan: () => request('/me/plan'),
   confirmBooking: (id) => request(`/bookings/${encodeURIComponent(id)}/confirm`, { method: 'POST', body: {} }),
   cancelBooking: (id) => request(`/bookings/${encodeURIComponent(id)}/cancel`, { method: 'POST', body: {} }),
+  reportNoShow: (id) => request(`/bookings/${encodeURIComponent(id)}/no-show`, { method: 'POST', body: {} }),
 };
 
 export const getPublicConfig = () => request('/config');
@@ -204,6 +222,8 @@ const admin = {
   reconcile: (sessionId) => request('/admin/payments/reconcile', { method: 'POST', body: { session_id: sessionId } }),
   refund: (type, id, password) => request('/admin/payments/refund', { method: 'POST', body: { type, id, password } }),
   funnel: () => request('/admin/funnel'),
+  release: (id) => request(`/admin/bookings/${encodeURIComponent(id)}/release`, { method: 'POST', body: {} }),
+  retryTransfer: (id) => request(`/admin/bookings/${encodeURIComponent(id)}/retry-transfer`, { method: 'POST', body: {} }),
   actions: () => request('/admin/actions'),
 };
 

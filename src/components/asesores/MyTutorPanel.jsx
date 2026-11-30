@@ -9,7 +9,7 @@ import { Button } from '@/components/ui/button';
 
 const select = 'h-10 rounded-lg border border-border bg-card px-3 text-sm';
 const subjectName = (id) => SUBJECTS.find((s) => s.id === id)?.name || id;
-const STATUS = { confirmed: 'Pagada', completed: 'Impartida · pago en 24 h', paid_out: 'Pagada al asesor' };
+const STATUS = { confirmed: 'Pagada', completed: 'Impartida · pago en 24 h', reported: 'El alumno reportó que no llegaste: la revisamos', paid_out: 'Pagada al asesor' };
 const when = (r) => (r.scheduled_at
   ? new Date(r.scheduled_at).toLocaleString('es-MX', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'America/Monterrey' })
   : r.date);

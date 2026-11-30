@@ -11,6 +11,7 @@ const STAGES = [
 ];
 const pct = (num, den) => (den > 0 ? `${Math.round((num / den) * 100)} %` : '—');
 const subjectName = (id) => SUBJECTS.find((s) => s.id === id)?.name || id;
+const weekLabel = (iso) => new Date(iso).toLocaleDateString('es-MX', { day: 'numeric', month: 'short', timeZone: 'UTC' });
 
 /** Embudo por semana (Fase 5) y la métrica estrella: "¿pasaste el parcial?". */
 export default function AdminEmbudo() {
@@ -39,7 +40,7 @@ export default function AdminEmbudo() {
             <tbody className="font-mono">
               {data.weeks.map((w) => (
                 <tr key={w.week} className="border-t border-border">
-                  <td className="py-2 pr-4">{new Date(w.week).toLocaleDateString('es-MX', { day: 'numeric', month: 'short', timeZone: 'UTC' })}</td>
+                  <td className="py-2 pr-4">{weekLabel(w.week)}</td>
                   {STAGES.map(([key], i) => (
                     <td key={key} className="py-2 pr-4 text-right">
                       {w[key]}
@@ -51,6 +52,30 @@ export default function AdminEmbudo() {
             </tbody>
           </table>
           {data.weeks.length === 0 && <p className="text-sm text-muted-foreground">Todavía no hay eventos.</p>}
+        </div>
+      </section>
+
+      <section className="grid md:grid-cols-3 gap-6 text-sm">
+        <div className="space-y-2">
+          <h2 className="text-base font-semibold">Hasta la primera pista útil</h2>
+          <p className="text-xs text-muted-foreground">Mediana desde el registro hasta el primer 👍, por semana de registro.</p>
+          <ul className="font-mono space-y-1">
+            {data.firstHint.map((r) => <li key={r.week}>{weekLabel(r.week)}: {r.median_minutes} min <span className="text-muted-foreground">({r.users})</span></li>)}
+          </ul>
+        </div>
+        <div className="space-y-2">
+          <h2 className="text-base font-semibold">Trial → pago</h2>
+          <p className="text-xs text-muted-foreground">Pagaron en los 30 días siguientes a empezar el trial.</p>
+          <ul className="font-mono space-y-1">
+            {data.trials.map((r) => <li key={r.week}>{weekLabel(r.week)}: {r.paid}/{r.trials} ({pct(r.paid, r.trials)})</li>)}
+          </ul>
+        </div>
+        <div className="space-y-2">
+          <h2 className="text-base font-semibold">Pase por materia</h2>
+          <p className="text-xs text-muted-foreground">Compraron el Pase de la materia de la que subieron foto.</p>
+          <ul className="font-mono space-y-1">
+            {data.passBySubject.map((r) => <li key={r.subject_id}>{subjectName(r.subject_id)}: {r.pass_buyers}/{r.photo_users} ({pct(r.pass_buyers, r.photo_users)})</li>)}
+          </ul>
         </div>
       </section>
 

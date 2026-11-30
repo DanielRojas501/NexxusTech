@@ -6,7 +6,7 @@ import type { ChatTurn } from './store.js';
 
 // ---------------------------------------------------------------------------
 // Profe Bot de texto (A-4): reglas en el rol `system`, historial reconstruido en el servidor y el
-// contexto del ejercicio delimitado como datos. Proveedor compatible con OpenAI (AI_API_URL).
+// contexto del ejercicio delimitado como datos. Claude (TEXT_MODEL, Haiku 5.5 por defecto).
 // ---------------------------------------------------------------------------
 export const PROFE_BOT_SYSTEM = [
   'Eres "Profe Bot", un tutor socrático de matemáticas, física e ingeniería para estudiantes de primer año de universidad.',
@@ -19,27 +19,34 @@ export const PROFE_BOT_SYSTEM = [
 
 export const stripDataTags = (value: string) => value.replace(/<\/?ejercicio>/gi, '');
 
-/** Llama al proveedor compatible con OpenAI. Devuelve null ante cualquier falla (status, red, timeout, formato). */
-export async function askProvider(messages: Array<{ role: 'system' | ChatTurn['role']; content: string }>): Promise<string | null> {
+/**
+ * Profe Bot de texto con Claude (Fase 6): el rol `system` va aparte y el costo sale de `usage`.
+ * Devuelve reply = null ante cualquier falla (red, timeout, rechazo, respuesta vacía); costCents es lo
+ * que Anthropic haya cobrado aunque no haya respuesta útil.
+ */
+export async function askProvider(
+  messages: Array<{ role: 'system' | ChatTurn['role']; content: string }>,
+): Promise<{ reply: string | null; costCents: number }> {
+  const client = getAnthropic();
+  if (!client) return { reply: null, costCents: 0 };
   try {
-    const response = await fetch(config.ai.url, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${config.ai.key}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ model: config.ai.model, messages, max_tokens: 120 }),
-      signal: AbortSignal.timeout(20_000),
+    const response = await client.messages.create({
+      model: config.ai.textModel,
+      max_tokens: TEXT_MAX_TOKENS,
+      system: messages.filter((m) => m.role === 'system').map((m) => m.content).join('\n'),
+      messages: messages.filter((m): m is ChatTurn => m.role !== 'system'),
     });
-    if (!response.ok) {
-      console.error('AI provider returned status', response.status);
-      return null;
-    }
-    const result = (await response.json()) as { choices?: Array<{ message?: { content?: unknown } }> };
-    const reply = result.choices?.[0]?.message?.content;
-    return typeof reply === 'string' && reply.trim() ? reply : null;
+    const cost = costCents(response.model, response.usage.input_tokens, response.usage.output_tokens);
+    const text = response.content.find((block) => block.type === 'text');
+    const reply = response.stop_reason !== 'refusal' && text?.type === 'text' && text.text.trim() ? text.text.trim() : null;
+    return { reply, costCents: cost };
   } catch (error) {
-    console.error('AI provider request failed:', error instanceof Error ? error.name : error);
-    return null;
+    console.error('[profebot] Claude no respondió:', error instanceof Error ? error.message : error);
+    return { reply: null, costCents: 0 };
   }
 }
+/** Acota el peor caso que reserva AI_CALL_COST_CENTS (server/pricing.ts). */
+export const TEXT_MAX_TOKENS = 300;
 
 // ---------------------------------------------------------------------------
 // "Me atoré" (Fase 3): foto del ejercicio → paso donde falló → pista socrática, con Claude.

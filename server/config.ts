@@ -39,11 +39,11 @@ const envSchema = z.object({
   BOOKING_PAYMENTS_ENABLED: optional(z.enum(['true', 'false'])),
   RESEND_API_KEY: optional(z.string()),
   MAIL_FROM: optional(z.string()),
-  AI_API_URL: optional(z.string().url()),
-  AI_API_KEY: optional(z.string()),
-  AI_MODEL: optional(z.string()),
   ANTHROPIC_API_KEY: optional(z.string()),
   STUCK_MODEL: optional(z.string()),
+  TEXT_MODEL: optional(z.string()),
+  // "enforce" aplica la CSP; cualquier otro valor la deja en Report-Only (Fase 6, M-4).
+  CSP_MODE: optional(z.enum(['report-only', 'enforce'])),
   AI_DAILY_BUDGET_MXN: z.preprocess(blankToUndefined, z.coerce.number().min(0).default(50)),
 });
 
@@ -137,7 +137,7 @@ function buildConfig() {
   }
   if (isProduction && !env.RESEND_API_KEY) {
     // Profe Bot exige correo verificado (A-3): sin correo nadie podría verificarse y la IA quedaría inservible.
-    if (env.AI_API_KEY || env.ANTHROPIC_API_KEY) problems.push('AI_API_KEY y ANTHROPIC_API_KEY requieren RESEND_API_KEY y MAIL_FROM: Profe Bot exige correo verificado y sin proveedor nadie puede verificarlo.');
+    if (env.ANTHROPIC_API_KEY) problems.push('ANTHROPIC_API_KEY requiere RESEND_API_KEY y MAIL_FROM: Profe Bot exige correo verificado y sin proveedor nadie puede verificarlo.');
     warnings.push('Sin proveedor de correo: el restablecimiento de contraseña responderá 503 hasta configurar RESEND_API_KEY y MAIL_FROM.');
   }
 
@@ -170,13 +170,13 @@ function buildConfig() {
     // Cobro de asesorías: apagado por defecto en producción hasta que exista el pago al asesor (Stripe Connect).
     bookingPaymentsEnabled: env.BOOKING_PAYMENTS_ENABLED ? env.BOOKING_PAYMENTS_ENABLED === 'true' : !isProduction,
     mail: { apiKey: env.RESEND_API_KEY, from: env.MAIL_FROM },
+    cspEnforce: env.CSP_MODE === 'enforce',
     ai: {
-      url: env.AI_API_URL ?? 'https://api.openai.com/v1/chat/completions',
-      key: env.AI_API_KEY,
-      model: env.AI_MODEL ?? 'gpt-4o-mini',
       // "Me atoré" (foto del ejercicio): Claude. Sin llave, /functions/stuck responde 503.
       anthropicKey: env.ANTHROPIC_API_KEY,
       stuckModel: env.STUCK_MODEL ?? 'claude-sonnet-5-5',
+      // Profe Bot de texto (Fase 6): Haiku basta para una pregunta socrática de 40 palabras.
+      textModel: env.TEXT_MODEL ?? 'claude-haiku-5-5',
       // Tope global diario: al llegar, Profe Bot responde con el bot simulado (A-3).
       dailyBudgetCents: Math.round(env.AI_DAILY_BUDGET_MXN * 100),
     },

@@ -14,7 +14,7 @@ Fecha: 2026-11-28 · Rama base: `fix/build-y-guinda` (commit `0e75b08`) · Fuent
 ## Dependencias
 
 ```
-Fase 0 ──► Fase 1 ──► Fase 2 ──► Fase 3 ──► Fase 4 ──► Fase 5
+Fase 0 ──► Fase 1 ──► Fase 2 ──► Fase 3 ──► Fase 4 ──► Fase 5 ──► Fase 6
   │                     │          ▲          ▲
   │                     └─ profes ─┘          │
   ├─ A-2 (checkout ligado, reembolso) ────────┤  no se cobra Pase de Parcial sin A-2
@@ -697,6 +697,150 @@ CREATE TABLE parcial_surveys (
 
 ---
 
+## Fase 6 · Endurecimiento antes del lanzamiento abierto ✅ HECHA (2026-11-29, salvo 6.7)
+
+**Decisiones tomadas (valores por defecto):** sesión de 24 h con renovación automática; Profe Bot de texto con Claude Haiku 5.5; retención de `events` de 13 meses; plazo de 24 h para "no se presentó". **6.7 no se hizo:** `prof_insights` sigue viva hasta que confirmes que ya la exportaste (decisión 3). `npm run check` en verde: 154 pruebas del servidor + 7 de `test:launch`.
+
+**Lo que cambió respecto a lo planeado:**
+- **react-router se queda en 6.30.6.** La única corrección es la v7 (cambio mayor) y las dos fallas moderadas no aplican: una es de la hidratación SSR, que no se usa, y la otra es una redirección con `\` en `<Link>`/`useNavigate`, que aquí solo reciben rutas fijas o lo que pasa por `safeReturnTo` (ya rechaza la diagonal invertida). `npm audit --omit=dev` queda con 0 altas y 2 moderadas de react-router.
+- **zod 3 → 4 y katex 0.16 → 0.19** (los dos son cambios mayores). zod solo pidió cambiar `errorMap`/`required_error` por `error` y `z.record(z.string(), …)`, y la suite pasó sin tocar mensajes. El SDK de Anthropic también usa la v4.
+- **"No se presentó"** se puede reportar aunque el asesor no haya marcado la sesión, desde la hora de inicio y por 24 h. Si ya la marcó como impartida, mientras corran las 24 h antes del pago. El estado `reported` congela el pago porque `claimPayout` exige `completed`. Para resolverlo, el admin usa el reembolso manual (que ahora acepta `reported`) o "Se impartió: pagar al asesor", que lo regresa a `completed` con el plazo vencido y paga en seguida.
+- **CSP:** queda en *Report-Only* mientras `CSP_MODE` no valga `enforce`. Las violaciones se guardan en `events` como `csp_violation`, solo con la directiva y la URL bloqueada sin query. También permite `blob:` en imágenes y *workers* (lo usan Three.js y los canvas).
+- **Sesión:** la app renueva el token al cargar si le quedan menos de 12 h (`/auth/refresh`). "Cerrar sesión en todos mis dispositivos" está en el panel de ajustes ("Mi estilo").
+- **Build:** `npm run build` compila también el servidor a `dist-server/` (`tsconfig.build.json`) y copia las migraciones; `npm start` corre `node dist-server/server/index.js`. `tsx` pasó a devDependencies (sigue en `dev:server` y las pruebas).
+- **Profe Bot de texto:** cada pregunta reserva un peor caso de 40 centavos y se liquida con `usage` (≈ 1 centavo con Haiku), igual que las fotos. Lo que Anthropic cobra sin dar respuesta cuenta para el tope, como en las fotos.
+- **Métricas:** el evento `paid` de un Pase ahora lleva `subject_id`, que hace falta para la conversión por materia.
+- Además se corrigieron tres hallazgos de la revisión de seguridad en el código de las fases 4 y 5 (commits `da76d36` y `053c390`). Ver el resumen de la fase.
+
+**Objetivo:** cerrar lo que las auditorías y las fases 0-5 dejaron abierto, antes de anunciar la plataforma en el grupo de Facebook. Esto incluye los MEDIO y BAJO de `docs/auditoria-codigo.md` que siguen vivos, los atajos marcados `ponytail:` que ya tienen techo cercano, el hueco de dinero de "el asesor no se presentó" y las métricas de la auditoría de producto que el embudo todavía no mide. No agrega producto nuevo.
+
+**Requisitos de entrada:** Fase 5 (panel de Pagos y tabla `events`). Ninguna pieza de esta fase depende de las decisiones 6 y 7 de la Fase 4.
+
+**Estado de partida (commit `da76d36`), verificado en el código:**
+- **M-4 abierto:** `helmet({ contentSecurityPolicy: false })` en `server/app.ts`, y el token sigue en `localStorage`.
+- **M-10 abierto:** `npm audit --omit=dev` reporta zod (alta), react-router y katex (moderadas).
+- **B-7 abierto:** no hay "cerrar sesión en todos lados" y el JWT dura 7 días.
+- **B-8 abierto:** `photo_url` acepta `http://` y cualquier dominio.
+- **B-10 y B-11 abiertos:** el cierre no hace `db.close()` y no hay log por petición.
+- **B-12 abierto:** siguen `EngineFallback2D.jsx`, `GearFallback2D.jsx`, `use-mobile.jsx`, `use-size.jsx`, las reglas de `recharts` en `vite.config.js` y `nitro` en devDependencies.
+- **B-14 abierto:** producción arranca con `tsx`.
+- **B-2 y B-4 ya no aplican:** la suscripción se eliminó en la Fase 4.
+- **Hueco de dinero:** el pago al asesor sale solo 24 h después de "impartida", aunque el alumno haya escrito para decir que no llegó. `/reembolsos` le promete un reembolso en ese caso, pero nada congela la transferencia.
+- **Deuda de fases:**
+  - Profe Bot de texto sigue en un proveedor compatible con OpenAI con costo fijo estimado (`AI_CALL_COST_CENTS`, `ponytail:` en `server/pricing.ts`).
+  - La tabla `prof_insights` sigue viva (Fase 2, paso 1 de su verificación manual).
+  - La mitad de una cancelación tardía cuya transferencia falló se paga a mano (`ponytail:` en `server/connect.ts`).
+  - `events` crece sin límite (riesgo de la Fase 5).
+
+**Decisiones tuyas antes de empezar:**
+1. **Vida de la sesión.** **(def.)** El JWT dura 24 h y se renueva solo mientras la persona usa la app; "Cerrar sesión en todos mis dispositivos" en el perfil.
+2. **Profe Bot de texto a Claude.** **(def.)** Sí, con Claude Haiku 5.5 (`claude-haiku-5-5`). Queda un solo proveedor de IA, el costo se calcula con `usage` como en las fotos y desaparecen `AI_API_URL`, `AI_API_KEY` y `AI_MODEL`.
+3. **¿Ya exportaste `prof_insights`?** Sin tu confirmación la migración que la borra no se escribe. **(def.)** Se deja para el final de la fase y se pregunta otra vez.
+4. **Retención de `events`.** **(def.)** Se borra lo de más de 13 meses (así siempre cabe un año completo de comparación).
+5. **Plazo para reportar "no se presentó".** **(def.)** 24 h desde la hora de la sesión, el mismo que ya promete `/reembolsos`.
+
+### 6.1 · "El asesor no se presentó" congela el pago
+
+| Archivo | Cambio |
+|---|---|
+| `server/migrations/009_endurecimiento.sql` | `bookings.no_show_reported_at timestamptz`. Estado nuevo `'reported'` en `bookings_status_check`. |
+| `server/store.ts` | `reportNoShow(studentId, bookingId)`: `UPDATE … SET status = 'reported'` solo si es del alumno, está `confirmed` o `completed`, ya pasó `scheduled_at` y faltan < 24 h para el pago. Como `claimPayout` exige `completed`, el pago queda congelado sin otra condición. |
+| `server/app.ts` | `POST /api/bookings/:id/no-show` (alumno). En "Pagos" la reserva aparece en "Por resolver" con dos acciones auditadas: **reembolsar** (el camino de `claimAdminRefund`, que ya admite `'reported'`) o **liberar al asesor** (vuelve a `completed` y paga). |
+| `src/pages/Asesores.jsx`, `src/pages/admin/Pagos.jsx` | Botón "No se presentó" en "Mis asesorías" mientras aplique; sección "Por resolver" en Pagos. |
+| `server/connect.ts` | "Reintentar transferencia" para la mitad de una cancelación tardía: la misma llave `transfer:<id>` y el mismo `savePayoutTransfer`. Se quita el `ponytail:`. |
+
+### 6.2 · Sesiones y navegador (M-4, B-7, B-8)
+
+| Archivo | Cambio |
+|---|---|
+| `server/app.ts` (helmet) | CSP a medida: `default-src 'self'`; `script-src 'self'`; `style-src 'self' 'unsafe-inline'` (estilos en línea de Radix y framer-motion); `img-src 'self' data: https:`; `connect-src 'self'` (más `APP_URL` si el API vive aparte); `font-src 'self' data:`; `frame-ancestors 'none'`; `form-action 'self' https://checkout.stripe.com`. Primero una semana en `Content-Security-Policy-Report-Only` con `report-uri /api/csp-report`, que solo cuenta en `events` (nombre nuevo `csp_violation`). |
+| `server/auth.ts`, `server/app.ts` | JWT de 24 h. `POST /api/auth/refresh` emite uno nuevo si el actual sigue vigente y `token_version` coincide. `POST /api/auth/logout-all` incrementa `token_version`. |
+| `src/api/apiClient.js`, `src/lib/AuthContext.jsx` | Renovar el token al cargar la app si le quedan < 12 h. Botón "Cerrar sesión en todos mis dispositivos". |
+| `server/validation.ts` | `photo_url` solo `https:`. Las URL `http://` que ya existan se ocultan al leer (no se reescriben). |
+
+### 6.3 · Dependencias y código muerto (M-10, B-12)
+
+| Archivo | Cambio |
+|---|---|
+| `package.json` | `zod` a la versión corregida (revisar el cambio de `errorMap`, que usa `validation.ts`). `react-router-dom` y `katex` a sus parches. Quitar `nitro`. `npm audit --omit=dev` en 0 altas. |
+| `src/components/sims/EngineFallback2D.jsx`, `GearFallback2D.jsx`, `src/hooks/use-mobile.jsx`, `use-size.jsx`, `vite.config.js` | Borrar los archivos que nadie importa y las reglas de `manualChunks` de paquetes no instalados. |
+
+### 6.4 · Operación (B-10, B-11, B-14, retención)
+
+| Archivo | Cambio |
+|---|---|
+| `server/app.ts` | Middleware de log de una línea: método, ruta (sin query), status, ms y `x-request-id` (se respeta el que mande Railway o se genera). El id va también en la respuesta de error 500 para poder buscarlo. |
+| `server/index.ts` | Cierre ordenado: `server.close()` → `await db.close()` → salir. El intervalo de pagos se detiene antes. |
+| `package.json`, `tsconfig.server.json` | `build:server` con `tsc` a `dist-server/` (o `esbuild`). `start` corre `node dist-server/index.js`. `tsx` pasa a devDependencies. Las migraciones `.sql` se copian junto al build. |
+| `server/index.ts` (intervalo) | Una vez al día: `DELETE FROM events WHERE created_at < now() - interval '13 months'`. |
+
+### 6.5 · Profe Bot de texto con Claude (decisión 2)
+
+| Archivo | Cambio |
+|---|---|
+| `server/ai.ts` | `askProvider` usa el cliente de Anthropic que ya existe (`getAnthropic`), modelo `TEXT_MODEL` (def. `claude-haiku-5-5`). Devuelve `{ reply, costCents }` calculado con `usage` y los mismos precios que la foto. |
+| `server/app.ts` (`profeBot`), `server/store.ts` | El texto también reserva su peor caso y liquida con `settleAiCost`, como la foto. Se borra `AI_CALL_COST_CENTS` y su `ponytail:`. |
+| `server/config.ts`, `.env.example`, `README.md` | Fuera `AI_API_URL`, `AI_API_KEY`, `AI_MODEL`; `TEXT_MODEL` opcional. Sin `ANTHROPIC_API_KEY`, Profe Bot sigue en el modo simulado de siempre. |
+| `server/tests/profeBot.test.ts` | Pasa a un Claude falso como `stuck.test.ts`. |
+
+### 6.6 · Métricas que faltan (auditoría de producto)
+
+`GET /api/admin/funnel` suma tres consultas sobre `events` y las tablas que ya existen, sin eventos nuevos:
+- **Tiempo hasta la primera pista útil:** mediana entre `signup` y el primer `hint_helpful` de cada usuario, por semana.
+- **Trial → pago:** de quienes empezaron el trial en la semana, cuántos tienen un `paid` en los 30 días siguientes.
+- **Conversión por materia:** `paid` con `kind = 'pass'` por `subject_id` contra usuarios con `photo_uploaded` de esa materia.
+
+La pestaña Embudo las muestra en una tabla más. Las métricas de oferta (cobertura de Cátedra, tiempo de respuesta de asesores) quedan para cuando haya volumen.
+
+### 6.7 · `prof_insights` (decisión 3)
+
+Solo con tu confirmación de que la exportaste: `010_borrar_prof_insights.sql` con `DROP TABLE prof_insights`, y la prueba de `infra.test.ts` que la conserva pasa a comprobar que ya no existe.
+
+**Esquema (`009_endurecimiento.sql`):**
+```sql
+ALTER TABLE bookings ADD COLUMN no_show_reported_at timestamptz;
+ALTER TABLE bookings DROP CONSTRAINT bookings_status_check;
+ALTER TABLE bookings ADD CONSTRAINT bookings_status_check CHECK (status IN (
+  'requested', 'pending', 'awaiting_payment', 'confirmed', 'declined',
+  'completed', 'reported', 'paid_out', 'cancelled', 'refunded', 'disputed'));
+
+ALTER TABLE events DROP CONSTRAINT events_name_check;
+ALTER TABLE events ADD CONSTRAINT events_name_check CHECK (name IN ('landing_view', 'signup', 'photo_uploaded',
+  'hint_received', 'hint_helpful', 'escalated', 'checkout_started', 'paid', 'parcial_survey', 'csp_violation'));
+```
+
+### Criterios de aceptación (Fase 6)
+
+1. Un alumno que marca "No se presentó" dentro del plazo congela el pago: ni el intervalo de 24 h ni su propia confirmación lo liberan. Fuera de plazo responde 409. En Pagos aparece en "Por resolver", y las dos salidas (reembolsar o liberar) quedan en `admin_actions`.
+2. La respuesta de cualquier página trae `Content-Security-Policy` (o `-Report-Only` durante la semana de prueba). La app, el checkout de Stripe, KaTeX y los simuladores funcionan sin violaciones en la consola.
+3. Un token de hace 25 h responde 401. `logout-all` invalida en el acto todos los tokens previos de esa cuenta. Usar la app a diario no vuelve a pedir login.
+4. `photo_url: 'http://…'` responde 400.
+5. `npm audit --omit=dev` no tiene vulnerabilidades altas. Los archivos de B-12 ya no existen y el build no cambia de tamaño en más de un 1 %.
+6. Cada petición deja una línea de log con `x-request-id`. Un 500 devuelve el mismo id en el cuerpo.
+7. `npm start` corre con `node` sobre el build compilado y aplica las migraciones igual que antes.
+8. Con `ANTHROPIC_API_KEY` y sin `AI_API_KEY`, Profe Bot de texto responde y el gasto de `ai_usage_daily` es el costo real según `usage`.
+9. La pestaña Embudo muestra las tres métricas de 6.6 con datos sembrados en la prueba.
+10. `npm run check` en verde.
+
+### Pruebas (Fase 6)
+
+- `server/tests/connect.test.ts`: "no se presentó" congela el pago, aun en paralelo con la confirmación del alumno y con `runDuePayouts`; reportar fuera de plazo da 409; reembolsar o liberar desde admin, cada uno una sola vez.
+- `server/tests/security.test.ts`: cabecera CSP; token vencido; `logout-all`; `refresh` con un `token_version` viejo da 401; `photo_url` http.
+- `server/tests/infra.test.ts`: `x-request-id` en la respuesta; arranque desde el build compilado (proceso hijo con `node`); limpieza de `events` viejos.
+- `server/tests/profeBot.test.ts`: con un Claude falso, el costo liquidado es el de `usage`; sin llave, modo simulado.
+- `server/tests/events.test.ts`: las tres métricas de 6.6 sobre un recorrido sembrado.
+
+### Riesgos (Fase 6)
+
+- **CSP:** una política demasiado estricta rompe en silencio algo que no se probó (un simulador, un estilo de Radix). Por eso va primero en modo *Report-Only*, una semana, revisando las violaciones en `events`.
+- **zod:** la versión corregida puede cambiar cómo se escriben los `errorMap`. Si el cambio es grande, se fija la versión parcheada más cercana y se anota.
+- **Sesión de 24 h:** quien abre la app una vez por semana tendrá que entrar otra vez. Si molesta, se sube a 72 h sin cambiar nada más.
+- **Pasar el texto a Haiku** cambia las respuestas que ya se conocen. Antes de desplegar, corre 20 preguntas reales de las 3 materias y compáralas.
+
+**Tamaño:** M (≈ 6-8 días).
+
+---
+
 ## Unit economics
 
 Tipo de cambio supuesto: **$18 MXN por US$1**. Todos los precios de proveedores deben verificarse contra su página de precios el día que se fijen los precios propios.
@@ -805,6 +949,7 @@ La tarifa informal del ITS sale de tu validación de mercado; la tabla usa tres 
 | Fase 2 | Nombre completo o iniciales del profe · qué hacer con los tips existentes · quién modera y en cuánto tiempo · lista de campos |
 | Fase 3 | **Proveedor y modelo de IA** · **conjunto de evaluación con fotos reales** · guardar o no las fotos · cuota de fotos gratis · solicitud a asesor sin pago |
 | Fase 4 | ✅ Precios, cuotas, trial, semestral, comisión y política con los valores por defecto · **pendientes: contador · Connect en México** (bloquean el cobro de asesorías en producción) |
+| Fase 6 | ✅ Sesión de 24 h, texto con Haiku, retención de 13 meses y plazo de 24 h · **pendiente: ¿exportaste prof_insights?** |
 | Fase 5 | ✅ Admin por SQL, analytics propio y "duda resuelta" = 👍 · **pendiente: cómo se verifica a un asesor** |
 
 ---
@@ -856,6 +1001,18 @@ Lo que las pruebas automáticas no cubren porque necesita Stripe en modo test, c
 6. **Mi parcial:** en el inicio elige un profe con formato aprobado y fechas futuras; debe decir "Faltan N días para tu parcial X".
 7. **Simulacro:** con un profe que no deja calculadora, el botón de calculadora no aparece en el examen.
 8. **Siembra inicial:** antes de anunciarlo, captura y aprueba los profes y formatos de las 3 materias (riesgo de "arranque en frío").
+
+---
+
+## Fase 6: verificación manual
+
+1. **Build en Railway:** el comando de build debe ser `npm run build` (o dejar el de Nixpacks, que ya lo corre) y el de arranque `npm start`. El log debe decir `Migraciones aplicadas: … 009_endurecimiento.sql` y luego una línea por petición con su id.
+2. **Sesiones:** al desplegar, los tokens viejos de 7 días siguen valiendo hasta vencer; los nuevos duran 24 h. Abre la app al día siguiente sin cerrar sesión: debe seguir dentro. Prueba "Cerrar sesión en todos mis dispositivos" con dos navegadores.
+3. **CSP, una semana en Report-Only:** recorre la landing, una materia con simulador, el examen con KaTeX, "Me atoré", el checkout y el admin. Luego mira `SELECT props, count(*) FROM events WHERE name = 'csp_violation' GROUP BY 1`. Si no hay violaciones propias (las extensiones del navegador también reportan), pon `CSP_MODE=enforce`.
+4. **Profe Bot de texto con Haiku:** antes de desplegar, haz 20 preguntas reales de las 3 materias y compara con las respuestas de antes. Ya puedes borrar `AI_API_URL`, `AI_API_KEY` y `AI_MODEL` de Railway; sin `ANTHROPIC_API_KEY`, Profe Bot vuelve al modo simulado.
+5. **"No se presentó":** con una asesoría pagada de prueba (`BOOKING_PAYMENTS_ENABLED=true` en un entorno de prueba), pasada la hora repórtala desde "Mis asesorías". Debe aparecer en "Pagos → Por resolver" y no pagarse sola a las 24 h.
+6. **Fotos de asesores:** los perfiles con `photo_url` en `http://` dejan de mostrar su foto; pídeles una con `https://`.
+7. **`prof_insights` (decisión 3):** cuando confirmes que la exportaste, se escribe `010_borrar_prof_insights.sql`.
 
 ---
 

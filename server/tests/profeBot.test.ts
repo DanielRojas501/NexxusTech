@@ -5,38 +5,36 @@
  */
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { createServer } from 'node:http';
 import { join } from 'node:path';
 import type { AddressInfo } from 'node:net';
 import { after, before, describe, it } from 'node:test';
 
-// ---- Proveedor de IA falso (compatible con OpenAI chat completions) --------
+// ---- Claude falso (Profe Bot de texto, Fase 6) -----------------------------
+// Se registra como el mensaje system + los mensajes, para leer la conversación tal como la ve el modelo.
 type ProviderMessage = { role: string; content: string };
-const providerCalls: Array<{ messages: ProviderMessage[]; authorization?: string }> = [];
+const providerCalls: Array<{ messages: ProviderMessage[]; model: string }> = [];
 let providerFails = false;
-const provider = createServer((req, res) => {
-  let raw = '';
-  req.on('data', (chunk) => (raw += chunk));
-  req.on('end', () => {
-    providerCalls.push({ messages: JSON.parse(raw).messages, authorization: req.headers.authorization });
-    if (providerFails) {
-      res.writeHead(500).end('{}');
-      return;
-    }
-    res.writeHead(200, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify({ choices: [{ message: { content: `Pista ${providerCalls.length}: ¿qué fuerzas actúan?` } }] }));
-  });
-});
-await new Promise<void>((resolve) => provider.listen(0, '127.0.0.1', resolve));
 
 process.env.NODE_ENV = 'test';
 process.env.JWT_SECRET = 'test-secret-'.padEnd(48, 'x');
 process.env.APP_URL = 'https://app.example.com';
-process.env.AI_API_URL = `http://127.0.0.1:${(provider.address() as AddressInfo).port}/v1/chat/completions`;
-process.env.AI_API_KEY = 'sk-fake-provider';
+process.env.ANTHROPIC_API_KEY = 'sk-ant-fake';
 process.env.AI_DAILY_BUDGET_MXN = '50';
 
 const { createApp } = await import('../app.js');
+const { setAnthropicClient } = await import('../ai.js');
+setAnthropicClient({
+  messages: {
+    async create(params: { model: string; system: string; messages: ProviderMessage[] }) {
+      providerCalls.push({ model: params.model, messages: [{ role: 'system', content: params.system }, ...params.messages] });
+      if (providerFails) throw new Error('500 de Anthropic');
+      return {
+        model: 'claude-haiku-5-5', stop_reason: 'end_turn', usage: { input_tokens: 1500, output_tokens: 60 },
+        content: [{ type: 'text', text: `Pista ${providerCalls.length}: ¿qué fuerzas actúan?` }],
+      };
+    },
+  },
+} as never);
 const { setMailTransport } = await import('../mailer.js');
 const { db } = await import('../db.js');
 const { localToday } = await import('../store.js');
@@ -58,7 +56,6 @@ before(() => {
 });
 after(() => {
   for (const server of servers) server.close();
-  provider.close();
 });
 
 async function call(method: string, path: string, options: { token?: string; body?: unknown; instance?: number } = {}) {
@@ -138,10 +135,10 @@ describe('A-3: la verificación no rompe otras cosas', () => {
         encoding: 'utf8',
       });
     const base = { APP_URL: 'https://app.example.com', DATABASE_URL: 'postgres://u:p@localhost:5432/x', JWT_SECRET: 'a'.repeat(48) };
-    const withoutMail = start({ ...base, AI_API_KEY: 'sk-x' });
+    const withoutMail = start({ ...base, ANTHROPIC_API_KEY: 'sk-x' });
     assert.notEqual(withoutMail.status, 0);
-    assert.match(withoutMail.stderr, /ANTHROPIC_API_KEY requieren RESEND_API_KEY/);
-    assert.equal(start({ ...base, AI_API_KEY: 'sk-x', RESEND_API_KEY: 're_x', MAIL_FROM: 'a@b.mx' }).status, 0);
+    assert.match(withoutMail.stderr, /ANTHROPIC_API_KEY requiere RESEND_API_KEY/);
+    assert.equal(start({ ...base, ANTHROPIC_API_KEY: 'sk-x', RESEND_API_KEY: 're_x', MAIL_FROM: 'a@b.mx' }).status, 0);
     assert.equal(start(base).status, 0, 'sin IA no hace falta correo');
   });
 });
@@ -198,7 +195,7 @@ describe('A-4: reglas en system e historial del servidor', () => {
     assert.ok(!JSON.stringify(sent).includes('42'), 'el historial fabricado no llega al modelo');
     assert.ok(!sent[0].content.includes('Bloque de 5 kg'), 'el contexto no va en el mensaje system');
     assert.match(sent[1].content, /<ejercicio>\nBloque de 5 kg en un plano inclinado\n<\/ejercicio>/);
-    assert.equal(providerCalls.at(-1)!.authorization, 'Bearer sk-fake-provider');
+    assert.equal(providerCalls.at(-1)!.model, 'claude-haiku-5-5', 'Haiku por defecto');
 
     const second = await ask(user.token, { question: '¿Y la fricción?', conversation_id: first.body.conversation_id });
     assert.equal(second.body.conversation_id, first.body.conversation_id);
@@ -246,13 +243,14 @@ describe('A-3: tope global de gasto', () => {
     }
   });
 
-  it('cada llamada suma al gasto del día', async () => {
+  it('cada llamada suma al gasto del día su costo real según usage (no el peor caso reservado)', async () => {
     const user = await verifiedUser();
     const today = localToday();
-    const [before] = await db.query('SELECT calls FROM ai_usage_daily WHERE day = $1', [today]);
+    const [before] = await db.query('SELECT calls, cost_cents FROM ai_usage_daily WHERE day = $1', [today]);
     await ask(user.token, { question: '¿Por dónde voy?' });
     const [after] = await db.query('SELECT calls, cost_cents FROM ai_usage_daily WHERE day = $1', [today]);
     assert.equal(after.calls, (before?.calls ?? 0) + 1);
-    assert.ok(after.cost_cents > 0);
+    // Haiku: (1500 × 0.1 + 60 × 0.5) / 1e6 US$ × 18 → 0.32 centavos → 1 (se redondea hacia arriba).
+    assert.equal(after.cost_cents - (before?.cost_cents ?? 0), 1);
   });
 });

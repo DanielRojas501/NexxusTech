@@ -25,6 +25,7 @@ const STATUS_LABEL = {
   cancelled: 'Cancelada',
   refunded: 'Reembolsada',
   disputed: 'En aclaración',
+  reported: 'Reportada: la revisamos',
 };
 
 // Desde "Me atoré" se llega con ?subject=<materia>&professor=<profe>&conversation=<pista>.
@@ -56,10 +57,12 @@ export default function Asesores() {
   const act = async (booking, action) => {
     setActionError('');
     if (action === 'cancel' && !window.confirm('¿Cancelar la asesoría? El reembolso sigue la política de cancelación.')) return;
+    if (action === 'no-show' && !window.confirm('¿El asesor no se presentó? Congelamos su pago y revisamos tu caso.')) return;
     try {
       if (action === 'cancel') await api.billing.cancelBooking(booking.id);
+      else if (action === 'no-show') await api.billing.reportNoShow(booking.id);
       else await api.billing.confirmBooking(booking.id);
-      const status = action === 'cancel' ? 'cancelled' : 'paid_out';
+      const status = { cancel: 'cancelled', 'no-show': 'reported', confirm: 'paid_out' }[action];
       setBookings((list) => list.map((b) => (b.id === booking.id ? { ...b, status } : b)));
     } catch (e) {
       setActionError(e.message || 'No se pudo completar la acción.');
@@ -173,15 +176,19 @@ export default function Asesores() {
                     {b.scheduled_at
                       ? new Date(b.scheduled_at).toLocaleString('es-MX', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'America/Monterrey' })
                       : b.date} · {b.hours} h · ${Number(b.total_amount).toFixed(2)} MXN
-                    {b.status === 'completed' && ' · El asesor la marcó como impartida; si no fue así, escríbenos antes de 24 h.'}
+                    {b.status === 'completed' && ' · El asesor la marcó como impartida; si no fue así, avísanos antes de 24 h.'}
                   </div>
                 </div>
                 <div className="flex items-center gap-2">
-                {b.status === 'confirmed' && b.stripe_payment_intent_id && (
+                {b.status === 'confirmed' && b.stripe_payment_intent_id && Date.parse(b.scheduled_at) > Date.now() && (
                   <Button size="sm" variant="ghost" onClick={() => act(b, 'cancel')}>Cancelar</Button>
                 )}
                 {b.status === 'completed' && (
                   <Button size="sm" onClick={() => act(b, 'confirm')}>Sí, se impartió</Button>
+                )}
+                {/* Plazo de 24 h; el servidor decide si todavía aplica. */}
+                {['confirmed', 'completed'].includes(b.status) && b.stripe_payment_intent_id && Date.parse(b.scheduled_at) <= Date.now() && (
+                  <Button size="sm" variant="ghost" onClick={() => act(b, 'no-show')}>No se presentó</Button>
                 )}
                 <Badge
                   variant="outline"

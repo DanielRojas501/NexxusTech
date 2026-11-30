@@ -10,6 +10,7 @@ import {
   claimCancellation,
   claimPayout,
   duePayouts,
+  latePayoutRetry,
   httpError,
   revertCancellation,
   revertPayout,
@@ -125,9 +126,19 @@ export async function cancelBooking(bookingId: string, userId: string): Promise<
       const sent = await transfer(stripe, { bookingId: claim.id, amountCents: claim.payoutCents, accountId: claim.accountId, paymentIntentId: claim.paymentIntentId });
       await savePayoutTransfer(claim.id, sent.id);
     } catch (error) {
-      // ponytail: el reembolso ya salió; esta mitad se paga a mano (el panel de la Fase 5 lo mostrará).
+      // El reembolso ya salió; esta mitad queda en "Pagos" con "Reintentar transferencia" (retryLatePayout).
       console.error(`[connect] Cancelación tardía ${claim.id} sin pago al asesor:`, error instanceof Error ? error.message : error);
     }
   }
   return { refund_cents: claim.refundCents };
+}
+
+/** Reintenta la mitad para el asesor de una cancelación tardía. Misma llave: Stripe no la duplica. */
+export async function retryLatePayout(bookingId: string): Promise<boolean> {
+  const stripe = stripeOrFail();
+  const claim = await latePayoutRetry(bookingId);
+  if (!claim) return false;
+  const sent = await transfer(stripe, { bookingId: claim.id, ...claim });
+  await savePayoutTransfer(claim.id, sent.id);
+  return true;
 }

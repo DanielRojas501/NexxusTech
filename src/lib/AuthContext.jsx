@@ -33,6 +33,8 @@ export const AuthProvider = ({ children }) => {
     setIsLoadingAuth(true);
     try {
       const currentUser = await api.auth.me();
+      // La sesión dura 24 h (Fase 6): si le queda poco, se renueva sin pedir login. Si falla, sigue la actual.
+      api.auth.refreshIfNeeded().catch(() => {});
       setUser(currentUser);
       setIsAuthenticated(true);
       setAuthError(null);

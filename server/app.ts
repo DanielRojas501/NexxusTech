@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import express, { type NextFunction, type Request, type Response } from 'express';
@@ -22,7 +23,7 @@ import {
   ALLOWED_BOOKING_HOURS,
   priceBooking,
 } from './pricing.js';
-import { cancelBooking, connectStatus, payOut, startOnboarding } from './connect.js';
+import { cancelBooking, connectStatus, payOut, retryLatePayout, startOnboarding } from './connect.js';
 import { passWindow, planFor, quotaFor, semesterEnd } from './entitlements.js';
 import { createRateLimiters } from './rateLimits.js';
 import { TERMS_VERSION } from '../src/lib/legal.js';
@@ -31,6 +32,9 @@ import { getStripe, handleStripeEvent, fulfillCheckoutSession, refundWentThrough
 import {
   appendConversation,
   adminTutors,
+  bumpTokenVersion,
+  releaseReported,
+  reportNoShow,
   attachCheckoutSession,
   attachPurchaseSession,
   funnelReport,
@@ -136,7 +140,8 @@ declare global {
   }
 }
 
-const frontendDist = fileURLToPath(new URL('../dist/', import.meta.url));
+// Compilado, este archivo vive en dist-server/server/: el frontend sigue en dist/ de la raíz.
+const frontendDist = fileURLToPath(new URL(import.meta.url.includes('/dist-server/') ? '../../dist/' : '../dist/', import.meta.url));
 
 // ---------------------------------------------------------------------------
 // Utilidades
@@ -246,10 +251,43 @@ export function createApp() {
   const limits = createRateLimiters();
 
   app.disable('x-powered-by');
+
+  // Una línea por petición (B-11): método, ruta sin query, status, ms e id. El id se respeta si lo manda
+  // el proxy (Railway) y vuelve en la cabecera y en los errores 500, para poder buscarlo en los logs.
+  app.use((req, res, next) => {
+    const id = req.get('x-request-id')?.replace(/[^\w-]/g, '').slice(0, 64) || randomUUID();
+    res.locals.requestId = id;
+    res.setHeader('x-request-id', id);
+    const started = performance.now();
+    res.on('finish', () => {
+      if (!config.isTest) console.log(`${req.method} ${req.path} ${res.statusCode} ${Math.round(performance.now() - started)}ms ${id}`);
+    });
+    next();
+  });
   app.set('trust proxy', config.trustProxy);
-  // CSP desactivada por ahora: la SPA usa estilos en línea, Stripe y mapas. Activarla con
-  // una política a medida es una tarea de la fase 2 (ver plan).
-  app.use(helmet({ contentSecurityPolicy: false, crossOriginEmbedderPolicy: false }));
+  // CSP a medida (M-4). Mientras CSP_MODE no sea "enforce" va en Report-Only: las violaciones llegan a
+  // /api/csp-report y se cuentan en `events`, así se ve qué rompería antes de bloquear.
+  app.use(helmet({
+    crossOriginEmbedderPolicy: false,
+    contentSecurityPolicy: {
+      useDefaults: false,
+      reportOnly: !config.cspEnforce,
+      directives: {
+        defaultSrc: ["'self'"],
+        scriptSrc: ["'self'"],
+        styleSrc: ["'self'", "'unsafe-inline'"], // estilos en línea de Radix y framer-motion
+        imgSrc: ["'self'", 'data:', 'blob:', 'https:'],
+        fontSrc: ["'self'", 'data:'],
+        connectSrc: ["'self'", ...config.corsOrigins],
+        workerSrc: ["'self'", 'blob:'],
+        objectSrc: ["'none'"],
+        baseUri: ["'self'"],
+        frameAncestors: ["'none'"],
+        formAction: ["'self'", 'https://checkout.stripe.com'],
+        reportUri: ['/api/csp-report'],
+      },
+    },
+  }));
 
   // --- Webhook de Stripe: DEBE ir antes de express.json() (necesita el cuerpo crudo) ---
   app.post(
@@ -271,6 +309,16 @@ export function createApp() {
       return res.json({ received: true });
     }),
   );
+
+  // Reportes de CSP del navegador (application/csp-report): solo se cuentan, sin guardar URLs completas.
+  app.post('/api/csp-report', limits.events, express.json({ type: ['application/csp-report', 'application/reports+json', 'application/json'], limit: '16kb' }),
+    asyncRoute(async (req, res) => {
+      const body = (req.body?.['csp-report'] ?? (Array.isArray(req.body) ? req.body[0]?.body : req.body)) as Record<string, unknown> | undefined;
+      const directive = String(body?.['violated-directive'] ?? body?.effectiveDirective ?? '').slice(0, 80);
+      const blocked = String(body?.['blocked-uri'] ?? body?.blockedURL ?? '').split('?')[0].slice(0, 120);
+      if (directive) await trackEvent('csp_violation', {}, { directive, blocked });
+      return res.status(204).end();
+    }));
 
   // --- CORS (solo /api) -------------------------------------------------------
   app.use('/api', (req, res, next) => {
@@ -382,6 +430,16 @@ export function createApp() {
     return user ? res.json(publicUser(user)) : res.status(401).json({ error: 'Sesión no válida.' });
   });
 
+  /** Renueva un token todavía vigente (la sesión dura 24 h y se extiende mientras se usa la app). */
+  app.post('/api/auth/refresh', requireAuth, limits.writes, asyncRoute(async (req, res) =>
+    sendAuthResponse(res, (await findUserById(req.userId!))!)));
+
+  /** Cierra la sesión en todos los dispositivos (B-7). */
+  app.post('/api/auth/logout-all', requireAuth, limits.writes, asyncRoute(async (req, res) => {
+    await bumpTokenVersion(req.userId!);
+    return res.json({ ok: true });
+  }));
+
   /**
    * PATCH /api/auth/me — solo datos de perfil (lista blanca estricta).
    * Intentar enviar xp_points, level, subscription_status, is_tutor, role… devuelve 400.
@@ -467,7 +525,7 @@ export function createApp() {
     const conversationId = typeof body.conversation_id === 'string' ? body.conversation_id : undefined;
     // `body.history` se ignora a propósito (A-4): el historial lo reconstruye el servidor desde ai_messages.
     if (question.length < 3) return res.status(400).json({ error: 'La pregunta debe tener al menos 3 caracteres.' });
-    if (!config.ai.key) return res.status(503).json({ error: 'Configura AI_API_KEY para habilitar Profe Bot.' });
+    if (!getAnthropic()) return res.status(503).json({ error: 'Configura ANTHROPIC_API_KEY para habilitar Profe Bot.' });
 
     const userId = req.userId!;
     const today = localToday();
@@ -485,11 +543,12 @@ export function createApp() {
 
     // A partir de aquí, cualquier falla devuelve la llamada reservada: sin respuesta no se cobra cuota.
     let delivered = false;
+    let settled = false;
     try {
       const conversation = await openConversation(userId, conversationId, context);
       // En una pista con foto, el ejercicio es la transcripción que guardó el servidor (Fase 3).
       const exercise = conversation.kind === 'photo' ? stripDataTags(conversation.context).slice(0, 1500) : context;
-      const reply = await askProvider([
+      const { reply, costCents } = await askProvider([
         { role: 'system', content: PROFE_BOT_SYSTEM },
         ...conversation.history,
         {
@@ -497,12 +556,15 @@ export function createApp() {
           content: [exercise && `<ejercicio>\n${exercise}\n</ejercicio>`, `Duda del alumno: ${question}`].filter(Boolean).join('\n\n'),
         },
       ]);
+      // Lo que Anthropic cobró cuenta para el tope diario, haya respuesta o no.
+      await settleAiCost(today, 'text', costCents);
+      settled = true;
       if (reply === null) return res.status(502).json({ error: 'El servicio de tutoría no está disponible.' });
       await appendConversation(conversation.id, question, reply);
       delivered = true;
       return res.json({ reply, conversation_id: conversation.id, remaining: quota.remaining });
     } finally {
-      if (!delivered) await refundAiCall(userId, today);
+      if (!delivered) await refundAiCall(userId, today, 'text', { budget: !settled });
     }
   }));
 
@@ -645,6 +707,21 @@ export function createApp() {
     return res.json({ ok: true, refund_id: refund.id });
   }));
 
+  /** "No se presentó" que el admin resuelve a favor del asesor: se le paga en seguida. */
+  app.post('/api/admin/bookings/:id/release', requireAdmin, limits.checkout, asyncRoute(async (req, res) => {
+    const id = String(req.params.id);
+    if (!(await releaseReported(id))) return res.status(409).json({ error: 'Esta asesoría no está por resolver.' });
+    await logAdminAction(req.userId!, 'release_payout', { type: 'booking', id });
+    const paid = await payOut(id);
+    return res.json({ ok: true, paid });
+  }));
+  app.post('/api/admin/bookings/:id/retry-transfer', requireAdmin, limits.checkout, asyncRoute(async (req, res) => {
+    const id = String(req.params.id);
+    if (!(await retryLatePayout(id))) return res.status(409).json({ error: 'No hay transferencia pendiente para esta asesoría.' });
+    await logAdminAction(req.userId!, 'retry_transfer', { type: 'booking', id });
+    return res.json({ ok: true });
+  }));
+
   app.get('/api/admin/funnel', requireAdmin, asyncRoute(async (_req, res) => res.json(await funnelReport())));
 
   // ===========================================================================
@@ -756,6 +833,11 @@ export function createApp() {
     (await payOut(String(req.params.id), req.userId!))
       ? res.json({ ok: true })
       : res.status(409).json({ error: 'Esta asesoría no está pendiente de confirmar.' })));
+  /** "El asesor no se presentó": congela el pago hasta que un admin decida (Fase 6). */
+  app.post('/api/bookings/:id/no-show', requireAuth, limits.writes, asyncRoute(async (req, res) =>
+    (await reportNoShow(req.userId!, String(req.params.id)))
+      ? res.json({ ok: true })
+      : res.status(409).json({ error: 'Ya no se puede reportar esta asesoría. Si tuviste un problema, escríbenos.' })));
   /** Cancela el alumno o el asesor; el reembolso lo fija la política (/reembolsos). */
   app.post('/api/bookings/:id/cancel', requireAuth, limits.writes, asyncRoute(async (req, res) => {
     const result = await cancelBooking(String(req.params.id), req.userId!);
@@ -902,7 +984,7 @@ export function createApp() {
         allowed_payment_method_types: ['card', 'customer_balance'], // customer_balance debe estar activo en el Dashboard
         payment_method_options: { customer_balance: { funding_type: 'bank_transfer', bank_transfer: { type: 'mx_bank_transfer' } } },
         client_reference_id: user.id,
-        metadata: { ...metadata, purchase_id: purchase.id },
+        metadata: { ...metadata, purchase_id: purchase.id, ...(subjectId && { subject_id: subjectId }) },
         payment_intent_data: { metadata: { purchase_id: purchase.id } },
         expires_at: Math.floor(Date.now() / 1000) + CHECKOUT_TTL_SEC,
         custom_text: refundNotice(),
@@ -1015,15 +1097,16 @@ export function createApp() {
   });
 
   app.use((error: unknown, _req: Request, res: Response, _next: NextFunction) => {
+    const requestId = res.locals.requestId as string;
     const raw = typeof error === 'object' && error !== null && 'status' in error ? Number(error.status) : 500;
     const status = raw >= 400 && raw <= 599 ? raw : 500;
     if (typeof error === 'object' && error !== null && 'type' in error && error.type === 'entity.parse.failed') {
       return res.status(400).json({ error: 'El cuerpo no es JSON válido.' });
     }
     if (status >= 500) {
-      console.error('API request failed:', error);
-      // Nunca filtramos mensajes internos (rutas, SDKs, stack) al cliente.
-      return res.status(status).json({ error: 'Error interno del servidor.' });
+      console.error(`API request failed (${requestId}):`, error);
+      // Nunca filtramos mensajes internos (rutas, SDKs, stack) al cliente; el id sirve para buscarlo.
+      return res.status(status).json({ error: 'Error interno del servidor.', request_id: requestId });
     }
     return res.status(status).json({ error: error instanceof Error ? error.message : 'Solicitud inválida.' });
   });

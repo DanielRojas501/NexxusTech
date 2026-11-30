@@ -512,3 +512,50 @@ describe('8. Stripe: webhook firmado y montos del servidor', () => {
     assert.equal(unknown.status, 400);
   });
 });
+
+describe('Fase 6: sesiones, CSP y fotos (M-4, B-7, B-8)', () => {
+  it('la respuesta trae la CSP (Report-Only por defecto) y el x-request-id', async () => {
+    const reply = await call('GET', '/api/health');
+    const csp = reply.headers.get('content-security-policy-report-only') ?? '';
+    assert.match(csp, /default-src 'self'/);
+    assert.match(csp, /frame-ancestors 'none'/);
+    assert.match(csp, /report-uri \/api\/csp-report/);
+    assert.ok(reply.headers.get('x-request-id'));
+    const csp1 = await fetch(`${baseUrl}/api/csp-report`, {
+      method: 'POST', headers: { 'Content-Type': 'application/csp-report' },
+      body: JSON.stringify({ 'csp-report': { 'violated-directive': 'script-src', 'blocked-uri': 'https://evil.example/x.js?token=1' } }),
+    });
+    assert.equal(csp1.status, 204);
+    const [row] = await db.query("SELECT props FROM events WHERE name = 'csp_violation' ORDER BY id DESC LIMIT 1");
+    assert.deepEqual(row.props, { directive: 'script-src', blocked: 'https://evil.example/x.js' }, 'sin la query');
+  });
+
+  it('un token de hace 25 h ya no vale; refresh renueva uno vigente; logout-all invalida todos', async () => {
+    const { token, id } = await register('sess');
+    const [user] = await db.query('SELECT token_version FROM users WHERE id = $1', [id]);
+    const now = Math.floor(Date.now() / 1000);
+    const old = forgeToken(JWT_SECRET, { sub: id, iat: now - 25 * 3600, exp: now - 3600, iss: 'apoyandotec', aud: 'apoyandotec-web', pwv: user.token_version });
+    assert.equal((await call('GET', '/api/auth/me', { token: old })).status, 401);
+
+    const refreshed = await call('POST', '/api/auth/refresh', { token, body: {} });
+    assert.equal(refreshed.status, 200);
+    const claims = JSON.parse(Buffer.from(refreshed.body.token.split('.')[1], 'base64url').toString());
+    assert.equal(claims.exp - claims.iat, 24 * 3600, 'sesión de 24 h');
+
+    assert.equal((await call('POST', '/api/auth/logout-all', { token, body: {} })).status, 200);
+    for (const t of [token, refreshed.body.token]) {
+      assert.equal((await call('GET', '/api/auth/me', { token: t })).status, 401, 'todos los tokens previos dejan de valer');
+      assert.equal((await call('POST', '/api/auth/refresh', { token: t, body: {} })).status, 401);
+    }
+  });
+
+  it('la foto del asesor solo con https; las http viejas no se muestran', async () => {
+    const tutor = await register('foto');
+    const body = { full_name: 'Ing. Foto', subjects_offered: ['calculo'], hourly_rate: 200 };
+    assert.equal((await call('POST', '/api/entities/TutorProfile', { token: tutor.token, body: { ...body, photo_url: 'http://pixel.example/a.png' } })).status, 400);
+    const created = await call('POST', '/api/entities/TutorProfile', { token: tutor.token, body: { ...body, photo_url: 'https://cdn.example/a.png' } });
+    assert.equal(created.body.photo_url, 'https://cdn.example/a.png');
+    await db.query("UPDATE tutor_profiles SET photo_url = 'http://pixel.example/a.png' WHERE id = $1", [created.body.id]);
+    assert.ok(!('photo_url' in (await call('GET', `/api/entities/TutorProfile/${created.body.id}`)).body));
+  });
+});

@@ -1,31 +1,18 @@
 /**
- * Fase 3: "Me atoré". Foto → paso fallido → pista que no revela el resultado. Claude se sustituye
- * por un cliente falso y el Profe Bot de texto por un servidor HTTP local.
+ * Fase 3: "Me atoré". Foto → paso fallido → pista que no revela el resultado. Claude (foto y
+ * seguimientos de texto) se sustituye por un cliente falso.
  */
 import assert from 'node:assert/strict';
-import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { after, before, describe, it } from 'node:test';
 
-// ---- Profe Bot de texto falso (seguimientos) -------------------------------
+// ---- Profe Bot de texto (seguimientos): el mismo Claude falso, en messages.create -------
 const textCalls: Array<Array<{ role: string; content: string }>> = [];
-const textProvider = createServer((req, res) => {
-  let raw = '';
-  req.on('data', (chunk) => (raw += chunk));
-  req.on('end', () => {
-    textCalls.push(JSON.parse(raw).messages);
-    res.writeHead(200, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify({ choices: [{ message: { content: '¿Qué signo tiene la fricción?' } }] }));
-  });
-});
-await new Promise<void>((resolve) => textProvider.listen(0, '127.0.0.1', resolve));
 
 process.env.NODE_ENV = 'test';
 process.env.JWT_SECRET = 'test-secret-'.padEnd(48, 'x');
 process.env.APP_URL = 'https://app.example.com';
 process.env.ANTHROPIC_API_KEY = 'sk-ant-test';
-process.env.AI_API_KEY = 'sk-fake-text';
-process.env.AI_API_URL = `http://127.0.0.1:${(textProvider.address() as AddressInfo).port}/v1/chat/completions`;
 
 const { createApp } = await import('../app.js');
 const { setAnthropicClient, leaksResult } = await import('../ai.js');
@@ -45,6 +32,12 @@ const ok = (extra: Partial<Output> = {}): Output => ({
   ...extra,
 });
 setAnthropicClient({
+  messages: {
+    async create(params: { system: string; messages: Array<{ role: string; content: string }> }) {
+      textCalls.push([{ role: 'system', content: params.system }, ...params.messages]);
+      return { model: 'claude-haiku-5-5', stop_reason: 'end_turn', usage: { input_tokens: 800, output_tokens: 40 }, content: [{ type: 'text', text: '¿Qué signo tiene la fricción?' }] };
+    },
+  },
   beta: {
     messages: {
       async create(params: Record<string, any>) {
@@ -71,7 +64,6 @@ before(() => {
 });
 after(() => {
   server.close();
-  textProvider.close();
 });
 
 let counter = 0;

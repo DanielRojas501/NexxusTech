@@ -685,7 +685,8 @@ export function moderate(adminId: string, input: ModerationInput): Promise<boole
 
 // ---- Asesores por materia y profe (Fase 3) ---------------------------------
 /** Columnas públicas de un asesor: nunca su usuario ni su correo. */
-const TUTOR_PUBLIC = `t.id, t.full_name, t.bio, t.credential, t.subjects_offered, t.hourly_rate, t.photo_url,
+const TUTOR_PUBLIC = `t.id, t.full_name, t.bio, t.credential, t.subjects_offered, t.hourly_rate,
+  CASE WHEN t.photo_url LIKE 'https://%' THEN t.photo_url END AS photo_url,
   t.verified, t.sponsored, t.total_sessions, t.rating, t.payouts_enabled`;
 
 /**
@@ -761,7 +762,7 @@ export async function listTutorBookings(userId: string): Promise<Row[]> {
     `SELECT b.id, b.subject, b.date, b.hours, b.total_amount, b.tutor_payout_cents, b.scheduled_at, b.status, b.created_date,
        u.email AS student_email
      FROM bookings b JOIN tutor_profiles t ON t.id = b.tutor_id JOIN users u ON u.id = b.created_by_id
-     WHERE t.created_by_id = $1 AND b.status IN ('requested', 'confirmed', 'completed', 'paid_out')
+     WHERE t.created_by_id = $1 AND b.status IN ('requested', 'confirmed', 'completed', 'reported', 'paid_out')
      ORDER BY b.date, b.created_date LIMIT 200`,
     [userId],
   );
@@ -835,8 +836,11 @@ const PUBLIC_HIDDEN = new Set([...AUTHOR_FIELDS, 'stripe_account_id']);
  */
 export function toClientRecord(record: RecordData, entity: string) {
   const hidden = publicReadEntities.has(entity) ? PUBLIC_HIDDEN : new Set(['created_by']);
-  return Object.fromEntries(Object.entries(record).filter(([key, value]) => value !== null && !hidden.has(key)));
+  return Object.fromEntries(Object.entries(record).filter(([key, value]) =>
+    value !== null && !hidden.has(key) && !(key === 'photo_url' && !isHttpsUrl(value))));
 }
+/** Las fotos de asesor viejas con http:// no se muestran (contenido mixto, pixel de rastreo; B-8). */
+const isHttpsUrl = (value: unknown) => typeof value === 'string' && value.startsWith('https://');
 
 const BLOCKED_FILTER_KEYS = new Set(['created_by', '__proto__', 'constructor', 'prototype']);
 const SORT_FIELD = /^-?[a-z][a-z0-9_]{0,39}$/;
@@ -1367,7 +1371,9 @@ export async function failPurchaseCheckout(stripeSessionId: string): Promise<voi
 
 /** Reembolso completo o contracargo: se revoca el acceso o se congela el pago al asesor. */
 export async function revokeByPaymentIntent(paymentIntentId: string, status: 'refunded' | 'disputed'): Promise<void> {
-  const bookingFrom = status === 'disputed' ? "'confirmed', 'completed', 'paid_out', 'cancelled'" : "'confirmed', 'completed'";
+  const bookingFrom = status === 'disputed'
+    ? "'confirmed', 'completed', 'reported', 'paid_out', 'cancelled'"
+    : "'confirmed', 'completed', 'reported'";
   await db.tx(async (q) => {
     await q("UPDATE purchases SET status = $2 WHERE stripe_payment_intent_id = $1 AND status IN ('active', 'expired')", [paymentIntentId, status]);
     await q(`UPDATE bookings SET status = $2, updated_date = now() WHERE stripe_payment_intent_id = $1 AND status IN (${bookingFrom})`, [
@@ -1419,7 +1425,7 @@ export function removeRecord(entity: string, id: string, userId: string): Promis
 // Fase 5: embudo (eventos propios), auditoría de admin, asesores, pagos y encuesta del parcial
 // ---------------------------------------------------------------------------
 export const EVENT_NAMES = [
-  'landing_view', 'signup', 'photo_uploaded', 'hint_received', 'hint_helpful', 'escalated', 'checkout_started', 'paid', 'parcial_survey',
+  'landing_view', 'signup', 'photo_uploaded', 'hint_received', 'hint_helpful', 'escalated', 'checkout_started', 'paid', 'parcial_survey', 'csp_violation',
 ] as const;
 export type EventName = (typeof EVENT_NAMES)[number];
 
@@ -1495,7 +1501,7 @@ export async function setTutorCourseVerified(tutorId: string, subjectId: string,
 
 /** Lo que pide atención en pagos: compras atoradas, disputas, transferencias pendientes y lo reembolsable. */
 export async function paymentsOverview() {
-  const [stuck, disputed, payouts, refundable] = await Promise.all([
+  const [stuck, disputed, payouts, refundable, reported] = await Promise.all([
     db.query(
       `SELECT p.id, p.kind, p.subject_id, p.amount_cents, p.stripe_session_id, p.created_date, u.email
        FROM purchases p JOIN users u ON u.id = p.user_id
@@ -1522,8 +1528,16 @@ export async function paymentsOverview() {
          JOIN users u ON u.id = b.created_by_id WHERE b.status IN ('confirmed', 'completed') AND b.stripe_payment_intent_id IS NOT NULL
        ORDER BY created_date DESC LIMIT 100`,
     ),
+    // "El asesor no se presentó": pago congelado hasta que un admin decida.
+    db.query(
+      `SELECT b.id, b.tutor_name, b.total_amount, b.tutor_payout_cents, b.scheduled_at, b.completed_at, b.no_show_reported_at,
+         u.email, tu.email AS tutor_email
+       FROM bookings b JOIN users u ON u.id = b.created_by_id
+       JOIN tutor_profiles t ON t.id = b.tutor_id JOIN users tu ON tu.id = t.created_by_id
+       WHERE b.status = 'reported' ORDER BY b.no_show_reported_at LIMIT 200`,
+    ),
   ]);
-  return { stuck, disputed, payouts, refundable };
+  return { stuck, disputed, payouts, refundable, reported };
 }
 
 /**
@@ -1533,7 +1547,7 @@ export async function paymentsOverview() {
 export async function claimAdminRefund(type: 'purchase' | 'booking', id: string): Promise<{ pi: string; previous: string } | null> {
   if (!UUID.test(id)) return null;
   const table = type === 'purchase' ? 'purchases' : 'bookings';
-  const from = type === 'purchase' ? "('active')" : "('confirmed', 'completed')";
+  const from = type === 'purchase' ? "('active')" : "('confirmed', 'completed', 'reported')";
   const [row] = await db.query(
     `UPDATE ${table} x SET status = 'refunded' FROM (SELECT id, status FROM ${table} WHERE id = $1 FOR UPDATE) old
      WHERE x.id = old.id AND old.status IN ${from} AND x.stripe_payment_intent_id IS NOT NULL
@@ -1548,14 +1562,38 @@ export async function revertAdminRefund(type: 'purchase' | 'booking', id: string
 
 /** Embudo por semana (últimas 12) y la encuesta "¿pasaste el parcial?". */
 export async function funnelReport() {
-  const [weeks, surveys] = await Promise.all([
+  const [weeks, surveys, firstHint, trials, passBySubject] = await Promise.all([
     db.query('SELECT week, visitas, registros, primera_duda_resuelta, pagos FROM funnel_weekly ORDER BY week DESC LIMIT 12'),
     db.query(
       `SELECT subject_id, term, count(*)::int AS answers, count(*) FILTER (WHERE passed)::int AS passed
        FROM parcial_surveys GROUP BY subject_id, term ORDER BY term DESC, subject_id`,
     ),
+    // Fase 6: tiempo (mediana, minutos) entre el registro y la primera pista con 👍, por semana de registro.
+    db.query(
+      `WITH s AS (SELECT user_id, min(created_at) AS at FROM events WHERE name = 'signup' AND user_id IS NOT NULL GROUP BY user_id),
+            h AS (SELECT user_id, min(created_at) AS at FROM events WHERE name = 'hint_helpful' AND user_id IS NOT NULL GROUP BY user_id)
+       SELECT date_trunc('week', s.at) AS week, count(*)::int AS users,
+         round((percentile_cont(0.5) WITHIN GROUP (ORDER BY extract(epoch FROM h.at - s.at)) / 60)::numeric, 1) AS median_minutes
+       FROM s JOIN h USING (user_id) WHERE h.at >= s.at GROUP BY 1 ORDER BY 1 DESC LIMIT 12`,
+    ),
+    // Trial → pago: de quienes empezaron el trial esa semana, cuántos pagaron en los 30 días siguientes.
+    db.query(
+      `SELECT date_trunc('week', u.trial_started_at) AS week, count(*)::int AS trials,
+         count(*) FILTER (WHERE EXISTS (SELECT 1 FROM events e WHERE e.user_id = u.id AND e.name = 'paid'
+           AND e.created_at BETWEEN u.trial_started_at AND u.trial_started_at + interval '30 days'))::int AS paid
+       FROM users u WHERE u.trial_started_at IS NOT NULL GROUP BY 1 ORDER BY 1 DESC LIMIT 12`,
+    ),
+    // Conversión a Pase por materia: quienes subieron foto de esa materia contra quienes compraron su Pase.
+    db.query(
+      `SELECT p.subject_id, count(DISTINCT p.user_id)::int AS photo_users, count(DISTINCT e.user_id)::int AS pass_buyers
+       FROM (SELECT DISTINCT user_id, props->>'subject_id' AS subject_id FROM events
+             WHERE name = 'photo_uploaded' AND user_id IS NOT NULL) p
+       LEFT JOIN events e ON e.user_id = p.user_id AND e.name = 'paid' AND e.props->>'kind' = 'pass'
+         AND e.props->>'subject_id' = p.subject_id
+       GROUP BY 1 ORDER BY 1`,
+    ),
   ]);
-  return { weeks, surveys };
+  return { weeks, surveys, firstHint, trials, passBySubject };
 }
 
 /** Una respuesta por materia y semestre; la segunda no cambia nada. */
@@ -1566,4 +1604,59 @@ export async function saveParcialSurvey(userId: string, input: { subject_id: str
     [userId, input.subject_id, input.term, input.passed],
   );
   return rows.length > 0;
+}
+
+// ---- Fase 6: "el asesor no se presentó" -----------------------------------
+/**
+ * El alumno reporta que el asesor no llegó: la reserva pasa a `reported` y el pago queda congelado
+ * (claimPayout exige `completed`). Plazo: 24 h desde la hora de la sesión o, si el asesor ya la marcó
+ * como impartida, mientras corran las 24 h antes del pago.
+ */
+export async function reportNoShow(studentId: string, bookingId: string): Promise<boolean> {
+  if (!UUID.test(bookingId)) return false;
+  const rows = await db.query(
+    `UPDATE bookings SET status = 'reported', no_show_reported_at = now(), updated_date = now()
+     WHERE id = $1 AND created_by_id = $2 AND stripe_payment_intent_id IS NOT NULL AND (
+       (status = 'confirmed' AND scheduled_at <= now() AND now() < scheduled_at + $3 * interval '1 millisecond')
+       OR (status = 'completed' AND completed_at > now() - $3 * interval '1 millisecond'))
+     RETURNING id`,
+    [bookingId, studentId, PAYOUT_HOLD_MS],
+  );
+  return rows.length > 0;
+}
+
+/** El admin decide que sí se impartió: vuelve a `completed` con el plazo ya vencido, para pagar en seguida. */
+export async function releaseReported(bookingId: string): Promise<boolean> {
+  if (!UUID.test(bookingId)) return false;
+  const rows = await db.query(
+    `UPDATE bookings SET status = 'completed', completed_at = now() - $2 * interval '1 millisecond', updated_date = now()
+     WHERE id = $1 AND status = 'reported' RETURNING id`,
+    [bookingId, PAYOUT_HOLD_MS + 1000],
+  );
+  return rows.length > 0;
+}
+
+/** Mitad de una cancelación tardía cuya transferencia falló: lo necesario para reintentarla. */
+export async function latePayoutRetry(bookingId: string): Promise<PayoutClaim | null> {
+  if (!UUID.test(bookingId)) return null;
+  const [row] = await db.query(
+    `SELECT b.id, b.tutor_payout_cents, b.stripe_payment_intent_id, t.stripe_account_id FROM bookings b
+     JOIN tutor_profiles t ON t.id = b.tutor_id
+     WHERE b.id = $1 AND b.status = 'cancelled' AND b.stripe_transfer_id IS NULL AND t.stripe_account_id IS NOT NULL
+       AND b.refund_cents < round(b.total_amount * 100)`,
+    [bookingId],
+  );
+  return row
+    ? { id: row.id, amountCents: Math.round(row.tutor_payout_cents * LATE_CANCEL_REFUND_RATE), paymentIntentId: row.stripe_payment_intent_id, accountId: row.stripe_account_id }
+    : null;
+}
+
+/** Cierra todas las sesiones de la cuenta (B-7): los tokens llevan la versión y dejan de valer. */
+export async function bumpTokenVersion(userId: string): Promise<void> {
+  await db.query('UPDATE users SET token_version = token_version + 1, updated_date = now() WHERE id = $1', [userId]);
+}
+
+/** Retención de `events` (decisión 4 de la Fase 6): 13 meses. */
+export async function purgeOldEvents(): Promise<number> {
+  return (await db.query("DELETE FROM events WHERE created_at < now() - interval '13 months' RETURNING id")).length;
 }

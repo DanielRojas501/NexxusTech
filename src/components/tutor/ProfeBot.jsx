@@ -72,7 +72,7 @@ export default function ProfeBot({ context = '', defaultOpen = false }) {
             <div className="flex items-center justify-between px-4 py-3 border-b border-border/60 cursor-grab active:cursor-grabbing">
               <span className="flex items-center gap-2 text-sm font-medium">
                 <Bot className="w-4 h-4 text-primary" /> Profe Bot · tutor socrático
-                {demo && <span title="Respuestas guiadas sin IA. Se activa la IA al configurar AI_API_KEY en el servidor." className="rounded-full bg-secondary px-1.5 py-0.5 text-[10px] font-normal text-muted-foreground">modo demo</span>}
+                {demo && <span title="Respuestas guiadas sin IA. Se activa la IA al configurar ANTHROPIC_API_KEY en el servidor." className="rounded-full bg-secondary px-1.5 py-0.5 text-[10px] font-normal text-muted-foreground">modo demo</span>}
               </span>
               <button onClick={() => setOpen(false)} className="p-1 rounded text-muted-foreground hover:text-foreground"><X className="w-4 h-4" /></button>
             </div>

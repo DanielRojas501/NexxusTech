@@ -3,7 +3,7 @@ import { isGuestSession } from './guestStore';
 import { simulateProfeBot } from './profeBotSim';
 
 /**
- * Pregunta a Profe Bot: IA real si el servidor la tiene; si no (invitado, sin AI_API_KEY → 503
+ * Pregunta a Profe Bot: IA real si el servidor la tiene; si no (invitado, sin ANTHROPIC_API_KEY → 503
  * o presupuesto diario agotado → `fallback`), responde el tutor simulado. `demo` indica cuál respondió.
  *
  * El historial lo guarda el servidor: aquí solo viaja `conversationId`. `history` se usa

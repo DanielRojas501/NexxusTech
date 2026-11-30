@@ -10,7 +10,7 @@ import { LAUNCH_SUBJECT_IDS, TERM_PATTERN } from '../src/lib/launch.js';
 // Auth
 // ---------------------------------------------------------------------------
 export const emailSchema = z
-  .string({ required_error: 'Email is required.' })
+  .string({ error: 'Email is required.' })
   .trim()
   .toLowerCase()
   .max(254)
@@ -18,7 +18,7 @@ export const emailSchema = z
 
 // Se conserva el trim() previo para no bloquear a usuarios ya registrados.
 export const passwordSchema = z
-  .string({ required_error: 'Password is required.' })
+  .string({ error: 'Password is required.' })
   .trim()
   .min(8, 'La contraseña debe tener entre 8 y 128 caracteres.')
   .max(128, 'La contraseña debe tener entre 8 y 128 caracteres.');
@@ -30,7 +30,7 @@ export const registerSchema = z.object({
   email: emailSchema,
   password: passwordSchema,
   accept_terms: z.literal(true, {
-    errorMap: () => ({ message: 'Debes aceptar el aviso de privacidad y los términos para crear tu cuenta.' }),
+    error: 'Debes aceptar el aviso de privacidad y los términos para crear tu cuenta.',
   }),
   anon_id: anonId.optional(), // liga las visitas anónimas de este navegador a la cuenta (Fase 5)
 });
@@ -96,7 +96,7 @@ const isoDate = z
 
 const MAX_JSON_BYTES = 16_000;
 const boundedJson = z
-  .record(z.unknown())
+  .record(z.string(), z.unknown())
   .refine((value) => JSON.stringify(value).length <= MAX_JSON_BYTES, 'El objeto es demasiado grande.');
 const percent = z.number().min(0).max(100);
 
@@ -125,7 +125,7 @@ const tutorFields = {
     .trim()
     .max(500)
     .url()
-    .refine((value) => /^https?:\/\//i.test(value), 'La foto debe ser una URL http(s).')
+    .refine((value) => /^https:\/\//i.test(value), 'La foto debe ser una URL https.')
     .optional(),
 };
 export const tutorCreateSchema = z.object(tutorFields);
@@ -136,7 +136,7 @@ export const tutorUpdateSchema = z.object(tutorFields).partial();
 // texto es el nombre del profe, y no admite enlaces ni más de 6 palabras. Nada de opiniones.
 // ---------------------------------------------------------------------------
 const uuid = z.string().uuid('Identificador inválido.');
-const launchSubject = z.enum(LAUNCH_SUBJECT_IDS, { errorMap: () => ({ message: 'Materia no disponible.' }) });
+const launchSubject = z.enum(LAUNCH_SUBJECT_IDS, { error: 'Materia no disponible.' });
 const term = z.string().regex(TERM_PATTERN, 'Semestre inválido (p. ej. 2027-1).');
 const weight = z.number().int().min(0).max(100);
 
@@ -306,7 +306,7 @@ export function firstIssueMessage(error: z.ZodError): string {
  * checkout y pago) lo escribe el servidor cuando pasa, así nadie infla el embudo.
  */
 export const eventSchema = z.object({
-  name: z.enum(['landing_view'], { errorMap: () => ({ message: 'Evento no permitido.' }) }),
+  name: z.enum(['landing_view'], { error: 'Evento no permitido.' }),
   anon_id: anonId.optional(),
 }).strict();
 
