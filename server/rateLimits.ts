@@ -113,6 +113,8 @@ export function createRateLimiters() {
       message: 'Demasiados enlaces inválidos. Intenta de nuevo en unos minutos.',
     }),
     resetPassword: limiter('resetPassword', { windowMs: 15 * MINUTE, limit: 20, message: 'Demasiados intentos. Intenta de nuevo en unos minutos.' }),
+    /** Eventos del embudo (sin sesión): una visita por página, no ráfagas. */
+    events: limiter('events', { windowMs: 10 * MINUTE, limit: 60, message: 'Demasiados eventos.' }),
     feedback: limiter('feedback', { windowMs: 60 * MINUTE, limit: 30, message: 'Has enviado demasiados comentarios. Intenta más tarde.' }),
 
     /** Por usuario autenticado (cuida el costo del proveedor de IA y la escritura en disco). */

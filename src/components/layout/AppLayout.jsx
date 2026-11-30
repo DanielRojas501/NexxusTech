@@ -45,7 +45,7 @@ export default function AppLayout() {
           </div>
           <div className="flex items-center gap-2 min-w-0">
             <nav className="flex items-center gap-1">
-              {[...LINKS, ...(user?.role === 'admin' ? [{ to: '/admin/moderacion', label: 'Moderar', icon: ShieldAlert }] : [])].map((l) => (
+              {[...LINKS, ...(user?.role === 'admin' ? [{ to: '/admin/moderacion', label: 'Admin', icon: ShieldAlert }] : [])].map((l) => (
                 <NavLink
                   key={l.to}
                   to={l.to}

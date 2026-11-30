@@ -30,8 +30,20 @@ import { LAUNCH_SUBJECT_IDS, LAUNCH_SUBJECT_NAMES, TERM_PATTERN, currentTerm } f
 import { getStripe, handleStripeEvent, fulfillCheckoutSession, stripePrices } from './stripeService.js';
 import {
   appendConversation,
+  adminTutors,
   attachCheckoutSession,
   attachPurchaseSession,
+  funnelReport,
+  linkAnonEvents,
+  logAdminAction,
+  paymentsOverview,
+  recentAdminActions,
+  refundablePaymentIntent,
+  revokeByPaymentIntent,
+  saveParcialSurvey,
+  setTutorCourseVerified,
+  setTutorFlags,
+  trackEvent,
   awardXp,
   coveringPurchase,
   consumeAiCall,
@@ -88,6 +100,11 @@ import {
   type UserRecord,
 } from './store.js';
 import {
+  adminCourseSchema,
+  adminRefundSchema,
+  adminTutorSchema,
+  eventSchema,
+  surveySchema,
   awardXpSchema,
   checkoutSchema,
   courseSchema,
@@ -314,9 +331,11 @@ export function createApp() {
   // Autenticación
   // ===========================================================================
   app.post('/api/auth/register', limits.register, asyncRoute(async (req, res) => {
-    const { email, password } = parseBody(registerSchema, requestData(req));
+    const { email, password, anon_id: anonId } = parseBody(registerSchema, requestData(req));
     // registerSchema exige accept_terms: true; la versión aceptada la fija el servidor, no el cliente.
     const user = await createUser(email, await hashPassword(password), TERMS_VERSION);
+    if (anonId) await linkAnonEvents(anonId, user.id).catch(() => undefined);
+    await trackEvent('signup', { userId: user.id, anonId });
     // La cuenta ya existe: si falla preparar el correo, se reenvía después desde Profe Bot.
     await queueVerificationEmail(user).catch((error: unknown) => {
       console.error('[auth] No se pudo preparar la verificación:', error instanceof Error ? error.message : error);
@@ -538,13 +557,88 @@ export function createApp() {
     return res.json({ ...summary, plans });
   }));
 
+  /** Embudo (Fase 5): el cliente solo registra la visita; con sesión se liga a la cuenta. */
+  app.post('/api/events', limits.events, optionalAuth, asyncRoute(async (req, res) => {
+    const { name, anon_id: anonId } = parseBody(eventSchema, requestData(req));
+    await trackEvent(name, { userId: req.userId, anonId });
+    return res.status(204).end();
+  }));
+
+  /** "¿Pasaste el parcial?": una respuesta por materia y semestre. */
+  app.post('/api/me/survey', requireAuth, limits.writes, asyncRoute(async (req, res) => {
+    const input = parseBody(surveySchema, requestData(req));
+    if (await saveParcialSurvey(req.userId!, input)) {
+      await trackEvent('parcial_survey', { userId: req.userId }, input);
+    }
+    return res.json({ ok: true });
+  }));
+
   // Moderación: solo role = 'admin' (se asigna por SQL; no hay forma de autoascenderse).
   app.get('/api/admin/moderation', requireAdmin, asyncRoute(async (_req, res) => res.json(await moderationQueue())));
 
   app.post('/api/admin/moderation', requireAdmin, limits.writes, asyncRoute(async (req, res) => {
     const input = parseBody(moderationSchema, requestData(req));
-    return (await moderate(req.userId!, input)) ? res.json({ ok: true }) : res.status(404).json({ error: 'No existe.' });
+    if (!(await moderate(req.userId!, input))) return res.status(404).json({ error: 'No existe.' });
+    const target = input.target === 'reports' ? { type: `reports:${input.target_type}`, id: input.target_id } : { type: input.target, id: input.id };
+    await logAdminAction(req.userId!, input.action, target);
+    return res.json({ ok: true });
   }));
+
+  // ---- Fase 5: panel de admin. Toda acción queda en admin_actions. ------------
+  app.get('/api/admin/actions', requireAdmin, asyncRoute(async (_req, res) => res.json(await recentAdminActions())));
+  app.get('/api/admin/tutors', requireAdmin, asyncRoute(async (_req, res) => res.json(await adminTutors())));
+  /** Verificar (el distintivo que ve el alumno) o desactivar a un asesor. */
+  app.post('/api/admin/tutors/:id', requireAdmin, limits.writes, asyncRoute(async (req, res) => {
+    const flags = parseBody(adminTutorSchema, requestData(req));
+    const id = String(req.params.id);
+    if (!(await setTutorFlags(id, flags))) return res.status(404).json({ error: 'No existe.' });
+    await logAdminAction(req.userId!, 'tutor_flags', { type: 'tutor_profile', id }, flags);
+    return res.json({ ok: true });
+  }));
+  /** Kárdex revisado: la materia que dice haber llevado queda verificada. */
+  app.post('/api/admin/tutors/:id/courses/:subjectId', requireAdmin, limits.writes, asyncRoute(async (req, res) => {
+    const { verified } = parseBody(adminCourseSchema, requestData(req));
+    const id = String(req.params.id);
+    const subjectId = String(req.params.subjectId);
+    if (!(await setTutorCourseVerified(id, subjectId, verified))) return res.status(404).json({ error: 'No existe.' });
+    await logAdminAction(req.userId!, verified ? 'verify_course' : 'unverify_course', { type: 'tutor_course', id: `${id}:${subjectId}` });
+    return res.json({ ok: true });
+  }));
+
+  app.get('/api/admin/payments', requireAdmin, asyncRoute(async (_req, res) => res.json(await paymentsOverview())));
+  /** Compra o reserva atorada: consulta la sesión en Stripe y reintenta la entrega (mismo camino que el webhook). */
+  app.post('/api/admin/payments/reconcile', requireAdmin, limits.checkout, asyncRoute(async (req, res) => {
+    const { session_id: sessionId } = parseBody(verifySessionSchema, requestData(req));
+    const stripe = getStripe();
+    if (!stripe) return res.status(503).json({ error: 'Los pagos no están configurados.' });
+    const session = await stripe.checkout.sessions.retrieve(sessionId);
+    const result = await fulfillCheckoutSession(session);
+    await logAdminAction(req.userId!, 'reconcile', { type: 'checkout_session', id: sessionId }, {
+      result: result.ok ? 'ok' : result.reason, stripe_status: session.status, payment_status: session.payment_status,
+    });
+    return res.json({ ...result, stripe_status: session.status, payment_status: session.payment_status });
+  }));
+  /** Reembolso total manual. Exige la contraseña del admin: un panel con botón de reembolso es un blanco. */
+  app.post('/api/admin/payments/refund', requireAdmin, limits.checkout, asyncRoute(async (req, res) => {
+    const input = parseBody(adminRefundSchema, requestData(req));
+    const admin = (await findUserById(req.userId!))!;
+    if (!(await verifyPasswordOrDummy(input.password, admin.password_hash))) {
+      return res.status(403).json({ error: 'Contraseña incorrecta.' });
+    }
+    const stripe = getStripe();
+    if (!stripe) return res.status(503).json({ error: 'Los pagos no están configurados.' });
+    const pi = await refundablePaymentIntent(input.type, input.id);
+    if (!pi) return res.status(409).json({ error: 'Eso ya no se puede reembolsar desde aquí.' });
+    const refund = await stripe.refunds.create(
+      { payment_intent: pi, metadata: { reason: 'admin', admin_id: admin.id, [`${input.type}_id`]: input.id } },
+      { idempotencyKey: `admin-refund:${input.id}` },
+    );
+    await revokeByPaymentIntent(pi, 'refunded'); // sin esperar al webhook (que hace lo mismo)
+    await logAdminAction(admin.id, 'refund', { type: input.type, id: input.id }, { refund_id: refund.id, payment_intent: pi });
+    return res.json({ ok: true, refund_id: refund.id });
+  }));
+
+  app.get('/api/admin/funnel', requireAdmin, asyncRoute(async (_req, res) => res.json(await funnelReport())));
 
   // ===========================================================================
   // "Me atoré" (Fase 3): foto del ejercicio → paso donde falló → pista. La imagen solo vive en
@@ -581,6 +675,7 @@ export function createApp() {
       }
 
       const { subject_id: subjectId, professor_id: professorId } = parsed.data;
+      await trackEvent('photo_uploaded', { userId }, { subject_id: subjectId, plan: quota.plan });
       let delivered = false;
       let settled = false;
       let billed = false;
@@ -599,6 +694,7 @@ export function createApp() {
           subjectId, professorId: professorId ?? null, transcript, hint: answer.hint,
         });
         delivered = true;
+        await trackEvent('hint_received', { userId }, { subject_id: subjectId, conversation_id: conversationId });
         // Ni la transcripción ni el resultado salen al cliente: solo el paso y la pista.
         return res.json({ conversation_id: conversationId, failed_step: answer.failedStep, hint: answer.hint, remaining: quota.remaining });
       } finally {
@@ -611,9 +707,10 @@ export function createApp() {
 
   app.post('/api/functions/rateHint', requireAuth, limits.writes, asyncRoute(async (req, res) => {
     const { conversation_id: conversationId, helpful } = parseBody(rateHintSchema, requestData(req));
-    return (await rateConversation(req.userId!, conversationId, helpful))
-      ? res.json({ ok: true })
-      : res.status(404).json({ error: 'No encontramos esa pista.' });
+    if (!(await rateConversation(req.userId!, conversationId, helpful))) return res.status(404).json({ error: 'No encontramos esa pista.' });
+    // "Primera duda resuelta" (decisión 4 de la Fase 5): una pista con 👍.
+    if (helpful) await trackEvent('hint_helpful', { userId: req.userId }, { conversation_id: conversationId });
+    return res.json({ ok: true });
   }));
 
   // Asesores que llevaron la materia (primero con ese profe). Público, sin datos de la cuenta.
@@ -702,6 +799,7 @@ export function createApp() {
       }
       // Precio, comisión y estado SIEMPRE los calcula el servidor a partir de la tarifa del asesor.
       record = await createBooking(userId, data as Parameters<typeof createBooking>[1]);
+      if (record.conversation_id) await trackEvent('escalated', { userId }, { conversation_id: record.conversation_id });
       if (record.status === 'requested') {
         // Sin cobro en la plataforma, la solicitud le llega al asesor por correo con el del alumno.
         // Se espera el envío para decirle al alumno la verdad (`notified`).
@@ -873,6 +971,7 @@ export function createApp() {
         session = winner;
       }
     }
+    await trackEvent('checkout_started', { userId: user.id }, { kind: body.kind });
     return res.json({ url: session.url, id: session.id });
   }));
 

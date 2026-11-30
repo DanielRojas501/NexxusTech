@@ -1,3 +1,5 @@
+import { useEffect } from 'react';
+import { track } from '@/lib/track';
 import { Link } from 'react-router-dom';
 import { ArrowRight, Bot, Camera, Footprints, Sparkles, Timer, Activity, UserRound } from 'lucide-react';
 import { SUBJECTS } from '@/data/subjects';
@@ -19,6 +21,7 @@ const LOOP = [
 ];
 
 export default function Landing() {
+  useEffect(() => track('landing_view'), []);
   const explore = () => {
     startGuestSession();
     window.location.href = '/';

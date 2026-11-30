@@ -10,6 +10,7 @@ import {
   releaseStripeEvent,
   revokeByPaymentIntent,
   setTutorPayouts,
+  trackEvent,
 } from './store.js';
 
 let client: Stripe | null = null;
@@ -72,6 +73,7 @@ export async function fulfillCheckoutSession(session: Stripe.Checkout.Session): 
       return { ok: false, reason: 'invalid_purchase_session' };
     }
     const result = await activatePurchase(metadata.purchase_id, userId, session.id, session.amount_total, paymentIntentId);
+    if (result === 'activated') await trackEvent('paid', { userId }, { kind: metadata.kind, amount_cents: session.amount_total });
     if (result === 'activated' || result === 'already_active') return { ok: true, kind: metadata.kind };
     await refundUnfulfillable(session, `${result}:${metadata.purchase_id}`);
     return { ok: false, reason: result };
@@ -82,6 +84,7 @@ export async function fulfillCheckoutSession(session: Stripe.Checkout.Session): 
       return { ok: false, reason: 'invalid_booking_session' };
     }
     const result = await confirmBookingPayment(metadata.booking_id, userId, session.id, session.amount_total, paymentIntentId);
+    if (result === 'confirmed') await trackEvent('paid', { userId }, { kind: 'booking', amount_cents: session.amount_total });
     if (result === 'confirmed' || result === 'already_confirmed') return { ok: true, kind: 'booking' };
     await refundUnfulfillable(session, `${result}:${metadata.booking_id}`);
     return { ok: false, reason: result };

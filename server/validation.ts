@@ -23,12 +23,16 @@ export const passwordSchema = z
   .min(8, 'La contraseña debe tener entre 8 y 128 caracteres.')
   .max(128, 'La contraseña debe tener entre 8 y 128 caracteres.');
 
+/** Identificador aleatorio del navegador para el embudo (localStorage); no es un dato personal. */
+const anonId = z.string().regex(/^[A-Za-z0-9_-]{8,64}$/, 'anon_id inválido.');
+
 export const registerSchema = z.object({
   email: emailSchema,
   password: passwordSchema,
   accept_terms: z.literal(true, {
     errorMap: () => ({ message: 'Debes aceptar el aviso de privacidad y los términos para crear tu cuenta.' }),
   }),
+  anon_id: anonId.optional(), // liga las visitas anónimas de este navegador a la cuenta (Fase 5)
 });
 export const loginSchema = z.object({
   email: emailSchema,
@@ -293,3 +297,32 @@ export function firstIssueMessage(error: z.ZodError): string {
   const where = issue.path.length ? `${issue.path.join('.')}: ` : '';
   return `${where}${issue.message}`;
 }
+
+// ---------------------------------------------------------------------------
+// Fase 5: eventos del cliente, encuesta del parcial y acciones de admin
+// ---------------------------------------------------------------------------
+/**
+ * Lo único que el cliente puede registrar: la visita. El resto (registro, foto, pista, 👍, escalado,
+ * checkout y pago) lo escribe el servidor cuando pasa, así nadie infla el embudo.
+ */
+export const eventSchema = z.object({
+  name: z.enum(['landing_view'], { errorMap: () => ({ message: 'Evento no permitido.' }) }),
+  anon_id: anonId.optional(),
+}).strict();
+
+export const surveySchema = z.object({
+  subject_id: z.enum(LAUNCH_SUBJECT_IDS),
+  term: z.string().regex(TERM_PATTERN),
+  passed: z.boolean(),
+}).strict();
+
+export const adminTutorSchema = z.object({ verified: z.boolean().optional(), active: z.boolean().optional() })
+  .strict()
+  .refine((v) => v.verified !== undefined || v.active !== undefined, 'Nada que cambiar.');
+export const adminCourseSchema = z.object({ verified: z.boolean() }).strict();
+/** Reembolsar exige volver a escribir la contraseña del admin. */
+export const adminRefundSchema = z.object({
+  type: z.enum(['purchase', 'booking']),
+  id: uuid,
+  password: z.string().min(1).max(128),
+}).strict();

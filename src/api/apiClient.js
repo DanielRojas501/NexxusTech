@@ -8,6 +8,18 @@ if (typeof window !== 'undefined') window.localStorage.removeItem('nexxustech_ac
 const DEFAULT_API_URL = import.meta.env.DEV ? 'http://localhost:3000/api' : '/api';
 const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || DEFAULT_API_URL)
   .replace(/\/+$/, '');
+export const apiUrl = (path) => `${API_BASE_URL}${path}`;
+
+/** Id aleatorio de este navegador para el embudo (Fase 5). No identifica a la persona; se liga a la cuenta al registrarse. */
+export function anonId() {
+  const KEY = 'apoyandotec_anon_id';
+  let id = window.localStorage.getItem(KEY);
+  if (!id) {
+    id = crypto.randomUUID().replace(/-/g, '');
+    window.localStorage.setItem(KEY, id);
+  }
+  return id;
+}
 
 export const getAccessToken = () => {
   if (typeof window === 'undefined') return null;
@@ -49,7 +61,7 @@ function saveAuth(result) {
 
 const auth = {
   async register({ email, password, acceptTerms }) {
-    return saveAuth(await request('/auth/register', { method: 'POST', body: { email, password, accept_terms: acceptTerms } }));
+    return saveAuth(await request('/auth/register', { method: 'POST', body: { email, password, accept_terms: acceptTerms, anon_id: anonId() } }));
   },
   async login({ email, password }) {
     return saveAuth(await request('/auth/login', { method: 'POST', body: { email, password } }));
@@ -135,6 +147,7 @@ const catedra = {
   report: (data) => request('/reports', { method: 'POST', body: data }),
   myCourses: (term) => request(`/me/courses${query({ term })}`),
   saveCourse: (data) => request('/me/courses', { method: 'POST', body: data }),
+  survey: (data) => request('/me/survey', { method: 'POST', body: data }),
   moderationQueue: () => request('/admin/moderation'),
   moderate: (data) => request('/admin/moderation', { method: 'POST', body: data }),
 };
@@ -181,7 +194,20 @@ const billing = {
 
 export const getPublicConfig = () => request('/config');
 
-export const api = { auth, entities, functions, catedra, stuck, tutors, billing };
+/** Panel de admin (Fase 5). El servidor exige role = 'admin' en todo /api/admin/*. */
+const admin = {
+  tutors: () => request('/admin/tutors'),
+  setTutor: (id, flags) => request(`/admin/tutors/${encodeURIComponent(id)}`, { method: 'POST', body: flags }),
+  setCourse: (id, subjectId, verified) =>
+    request(`/admin/tutors/${encodeURIComponent(id)}/courses/${encodeURIComponent(subjectId)}`, { method: 'POST', body: { verified } }),
+  payments: () => request('/admin/payments'),
+  reconcile: (sessionId) => request('/admin/payments/reconcile', { method: 'POST', body: { session_id: sessionId } }),
+  refund: (type, id, password) => request('/admin/payments/refund', { method: 'POST', body: { type, id, password } }),
+  funnel: () => request('/admin/funnel'),
+  actions: () => request('/admin/actions'),
+};
+
+export const api = { auth, entities, functions, catedra, stuck, tutors, billing, admin };
 
 export async function invokeBackendFunction(name, payload) {
   return functions.invoke(name, payload);

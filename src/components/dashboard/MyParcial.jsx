@@ -31,6 +31,12 @@ export default function MyParcial() {
   const course = courses.find((c) => c.subject_id === subject);
   const format = course?.format;
   const next = format && nextParcial(format.parcial_dates, today);
+  // Métrica estrella (Fase 5): una vez que pasó un parcial, se pregunta una sola vez por materia y semestre.
+  const askSurvey = course && !course.surveyed && (format?.parcial_dates || []).some((d) => d && d < today);
+  const answer = async (passed) => {
+    setCourses((list) => list.map((c) => (c.subject_id === subject ? { ...c, surveyed: true } : c)));
+    api.catedra.survey({ subject_id: subject, term, passed }).catch(() => {});
+  };
   const choose = async (professorId) => {
     setError('');
     try {
@@ -60,6 +66,13 @@ export default function MyParcial() {
         </select>
       </div>
       {error && <p className="text-sm text-destructive">{error}</p>}
+      {askSurvey && (
+        <div className="rounded-xl border border-primary/40 bg-primary/5 p-4 flex flex-wrap items-center gap-3 text-sm">
+          <span className="font-semibold flex-1">¿Pasaste tu parcial de {SUBJECTS.find((s) => s.id === subject)?.name}?</span>
+          <button onClick={() => answer(true)} className="rounded-lg bg-primary px-3 py-1.5 text-primary-foreground">Sí</button>
+          <button onClick={() => answer(false)} className="rounded-lg border border-border px-3 py-1.5">No</button>
+        </div>
+      )}
       {format ? (
         <FormatCard format={format} />
       ) : (

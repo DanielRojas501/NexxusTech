@@ -31,9 +31,6 @@ export default function Moderacion() {
     }
   };
 
-  if (!isAdmin) {
-    return <div className="panel py-16 text-center text-sm text-muted-foreground">Esta página es solo para moderadores.</div>;
-  }
   if (!queue) return <div className="panel py-16 text-center text-sm text-muted-foreground">{error || 'Cargando…'}</div>;
 
   return (

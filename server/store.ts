@@ -701,7 +701,7 @@ export function listTutorsFor(subjectId: string, professorId: string | null): Pr
      JOIN users u ON u.id = t.created_by_id AND u.email_verified_at IS NOT NULL -- solo asesores con correo propio
      LEFT JOIN tutor_courses c ON c.tutor_id = t.id AND c.subject_id = $1
      LEFT JOIN professors p ON p.id = c.professor_id AND p.status = 'approved'
-     WHERE (c.tutor_id IS NOT NULL OR $1 = ANY(t.subjects_offered))
+     WHERE t.active AND (c.tutor_id IS NOT NULL OR $1 = ANY(t.subjects_offered))
      ORDER BY (c.professor_id IS NOT DISTINCT FROM $2::uuid AND $2::uuid IS NOT NULL) DESC,
               (c.tutor_id IS NOT NULL) DESC, c.verified DESC NULLS LAST, t.total_sessions DESC
      LIMIT 50`,
@@ -792,7 +792,8 @@ export async function tutorContactFor(bookingId: string): Promise<{ email: strin
 /** Materias del usuario en `term`, con el formato aprobado más reciente de su profe (si existe). */
 export async function listMyCourses(userId: string, term: string): Promise<Row[]> {
   const courses = await db.query(
-    `SELECT c.subject_id, c.professor_id, c.term, p.full_name AS professor_name
+    `SELECT c.subject_id, c.professor_id, c.term, p.full_name AS professor_name,
+       EXISTS (SELECT 1 FROM parcial_surveys s WHERE s.user_id = c.user_id AND s.subject_id = c.subject_id AND s.term = c.term) AS surveyed
      FROM user_courses c LEFT JOIN professors p ON p.id = c.professor_id AND p.status = 'approved'
      WHERE c.user_id = $1 AND c.term = $2 ORDER BY c.subject_id`,
     [userId, term],
@@ -865,7 +866,7 @@ export async function listEntities(
     throw httpError(400, 'Orden no permitido.');
   }
 
-  const where: string[] = [];
+  const where: string[] = entity === 'TutorProfile' ? ['active'] : []; // un asesor desactivado no aparece
   const params: unknown[] = [];
   if (!publicReadEntities.has(entity)) {
     if (!userId) return [];
@@ -980,7 +981,7 @@ export function createBooking(
     const [tutor] = UUID.test(input.tutor_id)
       ? await q('SELECT * FROM tutor_profiles WHERE id = $1', [input.tutor_id])
       : [];
-    if (!tutor) throw httpError(404, 'El asesor no existe.');
+    if (!tutor || !tutor.active) throw httpError(404, 'El asesor no existe.');
     if (tutor.created_by_id === userId) throw httpError(400, 'No puedes agendar una asesoría contigo mismo.');
 
     const offered: string[] = Array.isArray(tutor.subjects_offered) ? tutor.subjects_offered : [];
@@ -1410,4 +1411,140 @@ export function removeRecord(entity: string, id: string, userId: string): Promis
     if (entity === 'TutorProfile') await updateColumns(q, 'users', userId, { is_tutor: false });
     return true;
   });
+}
+
+// ---------------------------------------------------------------------------
+// Fase 5: embudo (eventos propios), auditoría de admin, asesores, pagos y encuesta del parcial
+// ---------------------------------------------------------------------------
+export const EVENT_NAMES = [
+  'landing_view', 'signup', 'photo_uploaded', 'hint_received', 'hint_helpful', 'escalated', 'checkout_started', 'paid', 'parcial_survey',
+] as const;
+export type EventName = (typeof EVENT_NAMES)[number];
+
+/** Registra un evento del embudo. Nunca lanza: la analítica no puede tumbar una petición. */
+export async function trackEvent(name: EventName, who: { userId?: string | null; anonId?: string | null }, props: Record<string, unknown> = {}): Promise<void> {
+  try {
+    await db.query('INSERT INTO events (name, user_id, anon_id, props) VALUES ($1, $2, $3, $4)', [
+      name, who.userId && UUID.test(who.userId) ? who.userId : null, who.anonId ?? null, JSON.stringify(props),
+    ]);
+  } catch (error) {
+    console.error(`[events] No se pudo guardar ${name}:`, error instanceof Error ? error.message : error);
+  }
+}
+
+/** Al registrarse, las visitas anónimas de ese navegador quedan ligadas a la cuenta. */
+export async function linkAnonEvents(anonId: string, userId: string): Promise<void> {
+  await db.query('UPDATE events SET user_id = $2 WHERE anon_id = $1 AND user_id IS NULL', [anonId, userId]);
+}
+
+export async function logAdminAction(
+  adminId: string,
+  action: string,
+  target: { type: string; id: string },
+  detail: Record<string, unknown> | null = null,
+): Promise<void> {
+  await db.query('INSERT INTO admin_actions (admin_id, action, target_type, target_id, detail) VALUES ($1, $2, $3, $4, $5)', [
+    adminId, action, target.type, target.id, detail && JSON.stringify(detail),
+  ]);
+}
+
+export const recentAdminActions = () =>
+  db.query(
+    `SELECT a.id, a.action, a.target_type, a.target_id, a.detail, a.created_at, u.email AS admin_email
+     FROM admin_actions a JOIN users u ON u.id = a.admin_id ORDER BY a.created_at DESC LIMIT 100`,
+  );
+
+/** Todos los asesores con su correo y las materias que declararon, para revisarlos. */
+export async function adminTutors(): Promise<Row[]> {
+  return db.query(
+    `SELECT t.id, t.full_name, t.hourly_rate, t.verified, t.active, t.payouts_enabled, t.total_sessions, t.created_date,
+       u.email, u.email_verified_at IS NOT NULL AS email_verified,
+       coalesce((SELECT json_agg(json_build_object('subject_id', c.subject_id, 'professor_name', p.full_name,
+                   'term_taken', c.term_taken, 'grade', c.grade, 'verified', c.verified) ORDER BY c.subject_id)
+                 FROM tutor_courses c LEFT JOIN professors p ON p.id = c.professor_id WHERE c.tutor_id = t.id), '[]') AS courses
+     FROM tutor_profiles t JOIN users u ON u.id = t.created_by_id
+     ORDER BY t.verified, t.created_date DESC LIMIT 500`,
+  );
+}
+
+export async function setTutorFlags(tutorId: string, flags: { verified?: boolean; active?: boolean }): Promise<boolean> {
+  if (!UUID.test(tutorId)) return false;
+  const rows = await db.query(
+    `UPDATE tutor_profiles SET verified = coalesce($2, verified), active = coalesce($3, active), updated_date = now()
+     WHERE id = $1 RETURNING id`,
+    [tutorId, flags.verified ?? null, flags.active ?? null],
+  );
+  return rows.length > 0;
+}
+
+export async function setTutorCourseVerified(tutorId: string, subjectId: string, verified: boolean): Promise<boolean> {
+  if (!UUID.test(tutorId)) return false;
+  const rows = await db.query('UPDATE tutor_courses SET verified = $3 WHERE tutor_id = $1 AND subject_id = $2 RETURNING tutor_id', [
+    tutorId, subjectId, verified,
+  ]);
+  return rows.length > 0;
+}
+
+/** Lo que pide atención en pagos: compras atoradas, disputas, transferencias pendientes y lo reembolsable. */
+export async function paymentsOverview() {
+  const [stuck, disputed, payouts, refundable] = await Promise.all([
+    db.query(
+      `SELECT p.id, p.kind, p.subject_id, p.amount_cents, p.stripe_session_id, p.created_date, u.email
+       FROM purchases p JOIN users u ON u.id = p.user_id
+       WHERE p.status = 'awaiting_payment' AND p.stripe_session_id IS NOT NULL AND p.created_date < now() - interval '1 hour'
+       ORDER BY p.created_date LIMIT 200`,
+    ),
+    db.query(
+      `SELECT b.id, b.tutor_name, b.total_amount, b.status, b.stripe_payment_intent_id, b.updated_date, u.email
+       FROM bookings b JOIN users u ON u.id = b.created_by_id WHERE b.status = 'disputed' ORDER BY b.updated_date DESC LIMIT 200`,
+    ),
+    // Impartidas sin pagar todavía, y cancelaciones tardías cuya mitad para el asesor no salió.
+    db.query(
+      `SELECT b.id, b.tutor_name, b.status, b.tutor_payout_cents, b.completed_at, b.cancelled_at, t.payouts_enabled
+       FROM bookings b JOIN tutor_profiles t ON t.id = b.tutor_id
+       WHERE b.status = 'completed'
+          OR (b.status = 'cancelled' AND b.stripe_transfer_id IS NULL AND b.refund_cents < round(b.total_amount * 100))
+       ORDER BY coalesce(b.completed_at, b.cancelled_at) LIMIT 200`,
+    ),
+    db.query(
+      `SELECT 'purchase' AS type, p.id, p.kind AS label, p.amount_cents, p.created_date, u.email FROM purchases p
+         JOIN users u ON u.id = p.user_id WHERE p.status = 'active' AND p.stripe_payment_intent_id IS NOT NULL
+       UNION ALL
+       SELECT 'booking', b.id, b.tutor_name, round(b.total_amount * 100)::int, b.created_date, u.email FROM bookings b
+         JOIN users u ON u.id = b.created_by_id WHERE b.status IN ('confirmed', 'completed') AND b.stripe_payment_intent_id IS NOT NULL
+       ORDER BY created_date DESC LIMIT 100`,
+    ),
+  ]);
+  return { stuck, disputed, payouts, refundable };
+}
+
+/** payment_intent de algo que todavía se puede reembolsar completo. */
+export async function refundablePaymentIntent(type: 'purchase' | 'booking', id: string): Promise<string | null> {
+  if (!UUID.test(id)) return null;
+  const [row] = type === 'purchase'
+    ? await db.query("SELECT stripe_payment_intent_id AS pi FROM purchases WHERE id = $1 AND status = 'active'", [id])
+    : await db.query("SELECT stripe_payment_intent_id AS pi FROM bookings WHERE id = $1 AND status IN ('confirmed', 'completed')", [id]);
+  return (row?.pi as string | undefined) ?? null;
+}
+
+/** Embudo por semana (últimas 12) y la encuesta "¿pasaste el parcial?". */
+export async function funnelReport() {
+  const [weeks, surveys] = await Promise.all([
+    db.query('SELECT week, visitas, registros, primera_duda_resuelta, pagos FROM funnel_weekly ORDER BY week DESC LIMIT 12'),
+    db.query(
+      `SELECT subject_id, term, count(*)::int AS answers, count(*) FILTER (WHERE passed)::int AS passed
+       FROM parcial_surveys GROUP BY subject_id, term ORDER BY term DESC, subject_id`,
+    ),
+  ]);
+  return { weeks, surveys };
+}
+
+/** Una respuesta por materia y semestre; la segunda no cambia nada. */
+export async function saveParcialSurvey(userId: string, input: { subject_id: string; term: string; passed: boolean }): Promise<boolean> {
+  const rows = await db.query(
+    `INSERT INTO parcial_surveys (user_id, subject_id, term, passed) VALUES ($1, $2, $3, $4)
+     ON CONFLICT DO NOTHING RETURNING user_id`,
+    [userId, input.subject_id, input.term, input.passed],
+  );
+  return rows.length > 0;
 }

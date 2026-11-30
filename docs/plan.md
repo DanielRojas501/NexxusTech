@@ -600,7 +600,18 @@ ALTER TABLE users DROP COLUMN subscription_status;                       -- lo s
 
 ---
 
-## Fase 5 · Panel de admin y analytics del embudo
+## Fase 5 · Panel de admin y analytics del embudo ✅ HECHA (2026-11-29)
+
+**Decisiones tomadas (valores por defecto):** admin = `users.role = 'admin'` por SQL; tabla de eventos propia (sin SDK ni cookies); "primera duda resuelta" = una pista con 👍. **Pendiente tuya:** la decisión 2 (cómo verificas a un asesor). El panel ya separa "Verificar materia" (revisaste su kárdex de esa materia, `tutor_courses.verified`) de "Verificar asesor" (el distintivo que ve el alumno, `tutor_profiles.verified`); qué documento pides lo decides tú.
+
+**Lo que cambió respecto a lo planeado:**
+- **El cliente solo registra `landing_view`.** Registro, foto, pista, 👍, escalado a asesor, checkout iniciado y pago los escribe el servidor en el momento en que pasan (`trackEvent`, que nunca lanza). Así nadie infla el embudo con `curl`, y `track.js` queda en una función. Usa `fetch` con `keepalive` en lugar de `sendBeacon`, porque `sendBeacon` no manda JSON entre orígenes (Vite en desarrollo).
+- **`anon_id`** es un id aleatorio en `localStorage`; el registro lo manda y el servidor liga esas visitas a la cuenta.
+- **Desactivar asesor:** se agregó `tutor_profiles.active` (el borrado lógico que la Fase 4 dejó pendiente). Uno desactivado no aparece en la búsqueda ni en el directorio y no se puede reservar.
+- **Reembolso manual** pide la contraseña del admin en cada uno (el riesgo de la sección), revoca el acceso sin esperar al webhook y queda en `admin_actions`.
+- **Reconciliar** una compra atorada usa el mismo `fulfillCheckoutSession` que el webhook: si Stripe dice `paid`, se entrega; si no, se muestra el estado.
+- **Encuesta** dentro de "Mi parcial" (no una página aparte): aparece cuando ya pasó una fecha de parcial del formato de tu profe, una vez por materia y semestre.
+- La ruta del admin pasó de "Moderar" a "Admin" con pestañas: Moderación, Asesores, Pagos y Embudo (que también muestra las últimas acciones de admin).
 
 **Objetivo:** operar sin SQL a mano (moderación, asesores, pagos) y medir el embudo visita → registro → primera duda resuelta → pago.
 
@@ -794,7 +805,7 @@ La tarifa informal del ITS sale de tu validación de mercado; la tabla usa tres 
 | Fase 2 | Nombre completo o iniciales del profe · qué hacer con los tips existentes · quién modera y en cuánto tiempo · lista de campos |
 | Fase 3 | **Proveedor y modelo de IA** · **conjunto de evaluación con fotos reales** · guardar o no las fotos · cuota de fotos gratis · solicitud a asesor sin pago |
 | Fase 4 | ✅ Precios, cuotas, trial, semestral, comisión y política con los valores por defecto · **pendientes: contador · Connect en México** (bloquean el cobro de asesorías en producción) |
-| Fase 5 | Quiénes son admin · cómo se verifica a un asesor · analytics propio o de terceros · qué cuenta como "duda resuelta" |
+| Fase 5 | ✅ Admin por SQL, analytics propio y "duda resuelta" = 👍 · **pendiente: cómo se verifica a un asesor** |
 
 ---
 
@@ -845,6 +856,18 @@ Lo que las pruebas automáticas no cubren porque necesita Stripe en modo test, c
 6. **Mi parcial:** en el inicio elige un profe con formato aprobado y fechas futuras; debe decir "Faltan N días para tu parcial X".
 7. **Simulacro:** con un profe que no deja calculadora, el botón de calculadora no aparece en el examen.
 8. **Siembra inicial:** antes de anunciarlo, captura y aprueba los profes y formatos de las 3 materias (riesgo de "arranque en frío").
+
+---
+
+## Fase 5: verificación manual
+
+1. **Admin:** con una cuenta sin rol abre `/admin/pagos`: debe decir "solo para administradores". Con la tuya (`UPDATE users SET role = 'admin' …`) ves las cuatro pestañas.
+2. **Embudo de punta a punta** en una ventana privada: abre `/`, regístrate, sube una foto, dale 👍 y paga un pase en modo test. En "Embudo" la semana actual sube 1 en cada columna. En la base, las filas `landing_view` de ese `anon_id` tienen tu `user_id`.
+3. **Compra atorada:** abre un checkout de pase, elige transferencia y no pagues. Pasada 1 h aparece en "Pagos"; "Reintentar entrega" debe decir que Stripe la tiene sin pagar. Simula el depósito y vuelve a pulsar: queda activa.
+4. **Reembolso manual:** con una contraseña incorrecta lo rechaza; con la buena, en el Dashboard aparece el reembolso y el plan vuelve a gratis.
+5. **Asesores:** verifica una materia y al asesor; en `/asesores` debe salir el distintivo. Desactívalo: ya no aparece.
+6. **Encuesta:** en un formato aprobado con una fecha de parcial ya pasada, "Mi parcial" pregunta "¿Pasaste tu parcial…?" una sola vez.
+7. **Aviso de privacidad:** ahora se guardan eventos de uso con un id aleatorio del navegador (sin cookies de terceros). Agrégalo al aviso cuando lo revise el abogado.
 
 ---
 

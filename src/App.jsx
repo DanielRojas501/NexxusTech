@@ -31,6 +31,10 @@ const Catedra = lazy(() => import('@/pages/Catedra'));
 const Tutor = lazy(() => import('@/pages/Tutor'));
 const Asesores = lazy(() => import('@/pages/Asesores'));
 const Moderacion = lazy(() => import('@/pages/admin/Moderacion'));
+const AdminAsesores = lazy(() => import('@/pages/admin/Asesores'));
+const AdminPagos = lazy(() => import('@/pages/admin/Pagos'));
+const AdminEmbudo = lazy(() => import('@/pages/admin/Embudo'));
+import AdminShell from '@/components/admin/AdminShell';
 
 /** Sin sesión: "/" es la landing pública; cualquier otra página de la app pide iniciar sesión. */
 const Unauthenticated = () => (useLocation().pathname === '/' ? <Landing /> : <Navigate to="/login" replace />);
@@ -84,7 +88,13 @@ const AuthenticatedApp = () => {
           <Route path="/tutor" element={<Tutor />} />
           <Route path="/asesores" element={<Asesores />} />
           <Route path="/planes" element={<Planes />} />
-          <Route path="/admin/moderacion" element={<Moderacion />} />
+          {/* Solo role = 'admin' (el servidor también responde 403 a cualquier otro). */}
+          <Route path="/admin" element={<AdminShell />}>
+            <Route path="moderacion" element={<Moderacion />} />
+            <Route path="asesores" element={<AdminAsesores />} />
+            <Route path="pagos" element={<AdminPagos />} />
+            <Route path="embudo" element={<AdminEmbudo />} />
+          </Route>
         </Route>
       </Route>
       <Route path="*" element={<PageNotFound />} />
