@@ -27,7 +27,7 @@ import { passWindow, planFor, quotaFor, semesterEnd } from './entitlements.js';
 import { createRateLimiters } from './rateLimits.js';
 import { TERMS_VERSION } from '../src/lib/legal.js';
 import { LAUNCH_SUBJECT_IDS, LAUNCH_SUBJECT_NAMES, TERM_PATTERN, currentTerm } from '../src/lib/launch.js';
-import { getStripe, handleStripeEvent, fulfillCheckoutSession, stripePrices } from './stripeService.js';
+import { getStripe, handleStripeEvent, fulfillCheckoutSession, refundWentThrough, stripePrices } from './stripeService.js';
 import {
   appendConversation,
   adminTutors,
@@ -637,7 +637,8 @@ export function createApp() {
         { idempotencyKey: `admin-refund:${input.id}` },
       );
     } catch (error) {
-      await revertAdminRefund(input.type, input.id, claim.previous);
+      if (!(await refundWentThrough(stripe, claim.pi))) await revertAdminRefund(input.type, input.id, claim.previous);
+      else console.error(`[admin] Reembolso de ${input.type} ${input.id} con error pero quizá emitido: queda 'refunded'; revisa Stripe.`);
       throw error;
     }
     await logAdminAction(admin.id, 'refund', { type: input.type, id: input.id }, { refund_id: refund.id, payment_intent: claim.pi });

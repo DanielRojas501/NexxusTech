@@ -5,7 +5,7 @@
  */
 import type Stripe from 'stripe';
 import { config } from './config.js';
-import { getStripe } from './stripeService.js';
+import { getStripe, refundWentThrough } from './stripeService.js';
 import {
   claimCancellation,
   claimPayout,
@@ -115,7 +115,9 @@ export async function cancelBooking(bookingId: string, userId: string): Promise<
       { idempotencyKey: `cancel:${claim.id}` },
     );
   } catch (error) {
-    await revertCancellation(claim.id);
+    // Solo se regresa a `confirmed` si Stripe confirma que no hubo reembolso: si no, se le podría pagar al asesor.
+    if (!(await refundWentThrough(stripe, claim.paymentIntentId))) await revertCancellation(claim.id);
+    else console.error(`[connect] Cancelación ${claim.id} con error pero quizá reembolsada: queda 'cancelled'; revisa Stripe.`);
     throw error;
   }
   if (claim.payoutCents > 0 && claim.accountId) {

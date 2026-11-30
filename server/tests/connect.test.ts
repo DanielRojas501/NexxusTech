@@ -27,6 +27,9 @@ const transfers: Array<{ amount: number; destination: string; source_transaction
 const refunds: Array<{ payment_intent: string; amount?: number; key?: string }> = [];
 const checkoutParams: Stripe.Checkout.SessionCreateParams[] = [];
 let failTransfers = false;
+let refundListFails = false;
+/** Reembolsos que Stripe emitió aunque la respuesta se perdió (timeout). */
+const ghostRefunds: Array<{ payment_intent: string }> = [];
 const realStripe = new Stripe('sk_test_dummy');
 setStripeClient({
   webhooks: realStripe.webhooks,
@@ -52,10 +55,16 @@ setStripeClient({
     transfers.push({ ...params, key: options.idempotencyKey });
     return { id: `tr_${transfers.length}` };
   } },
-  refunds: { async create(params: { payment_intent: string; amount?: number }, options?: { idempotencyKey?: string }) {
-    refunds.push({ ...params, key: options?.idempotencyKey });
-    return { id: `re_${refunds.length}` };
-  } },
+  refunds: {
+    async create(params: { payment_intent: string; amount?: number }, options?: { idempotencyKey?: string }) {
+      refunds.push({ ...params, key: options?.idempotencyKey });
+      return { id: `re_${refunds.length}` };
+    },
+    async list({ payment_intent }: { payment_intent: string }) {
+      if (refundListFails) throw new Error('Stripe no disponible');
+      return { data: refunds.filter((r) => r.payment_intent === payment_intent).concat(ghostRefunds.filter((r) => r.payment_intent === payment_intent)) };
+    },
+  },
   checkout: { sessions: {
     async create(params: Stripe.Checkout.SessionCreateParams) {
       checkoutParams.push(params);
@@ -273,5 +282,24 @@ describe('Fase 5: reembolso de admin contra pago al asesor', () => {
     await db.query("UPDATE bookings SET status = 'pending' WHERE id = $1", [booking.body.id]); // aun si quedara una
     const checkout = await call('POST', '/api/functions/createCheckoutSession', student.token, { kind: 'booking', booking_id: booking.body.id });
     assert.equal(checkout.status, 404);
+  });
+});
+
+describe('Fase 5: un error al reembolsar no regresa el estado si el reembolso pudo salir', () => {
+  it('timeout con reembolso emitido, o sin poder preguntarle a Stripe: la cancelación se queda', async () => {
+    for (const mode of ['ghost', 'unknown'] as const) {
+      const { student, bookingId, pi } = await paidBooking();
+      const original = refunds.push;
+      refunds.push = () => {
+        if (mode === 'ghost') ghostRefunds.push({ payment_intent: pi });
+        throw new Error('timeout');
+      };
+      refundListFails = mode === 'unknown';
+      const reply = await call('POST', `/api/bookings/${bookingId}/cancel`, student.token);
+      refunds.push = original;
+      refundListFails = false;
+      assert.equal(reply.status, 500);
+      assert.equal(await status(bookingId), 'cancelled', `${mode}: no vuelve a confirmed (no se le paga al asesor)`);
+    }
   });
 });

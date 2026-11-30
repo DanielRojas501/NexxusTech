@@ -92,6 +92,19 @@ export async function fulfillCheckoutSession(session: Stripe.Checkout.Session): 
   return { ok: false, reason: 'unknown_kind' };
 }
 
+/**
+ * Tras un error al reembolsar, ¿salió el reembolso de todos modos (timeout, red)? Solo un "no" de Stripe
+ * permite regresar el estado; si ni siquiera se puede preguntar, se asume que sí (falla cerrada:
+ * mejor revisar a mano que pagarle al asesor un cobro ya reembolsado).
+ */
+export async function refundWentThrough(stripe: Stripe, paymentIntentId: string): Promise<boolean> {
+  try {
+    return (await stripe.refunds.list({ payment_intent: paymentIntentId, limit: 1 })).data.length > 0;
+  } catch {
+    return true;
+  }
+}
+
 const piOf = (object: { payment_intent?: string | Stripe.PaymentIntent | null }) => idOf(object.payment_intent ?? null);
 
 /** Procesa un evento ya verificado (firma válida). Idempotente por event.id. */
