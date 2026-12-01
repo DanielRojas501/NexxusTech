@@ -1,7 +1,7 @@
 import { api } from '@/api/apiClient';
 import { isGuestSession } from './guestStore';
 
-const GUEST_KEY = 'apoya_guest_eval_modes';
+const GUEST_KEY = 'nexxus_guest_eval_modes';
 
 export const EVAL_MODES = {
   examen: {

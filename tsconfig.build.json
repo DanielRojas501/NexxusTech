@@ -1,0 +1,12 @@
+{
+  // Producción (Fase 6, B-14): el servidor se compila a dist-server/ y arranca con node, sin tsx.
+  "extends": "./tsconfig.server.json",
+  "compilerOptions": {
+    "noEmit": false,
+    "outDir": "dist-server",
+    "rootDir": ".",
+    "sourceMap": true
+  },
+  "include": ["server/**/*.ts"],
+  "exclude": ["server/tests/**"]
+}

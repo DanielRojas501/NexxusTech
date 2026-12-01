@@ -1,5 +1,4 @@
-import { SUBJECTS } from './subjects';
-import { FORMULAS } from './formulas';
+import { LAUNCH_SIMS, SUBJECTS } from './subjects';
 import { SIM_LABELS } from './areas';
 import { THEORY } from './simTheory';
 import { LIVE_PROBLEMS } from './liveProblems';
@@ -25,10 +24,8 @@ export function getSearchIndex() {
     const topics = [...new Set([...s.syllabus, ...s.modules.map((m) => m.title)])];
     topics.forEach((t) => items.push({ type: 'Tema', title: t, subtitle: s.name, to: `/materia/${s.id}`, kw: [s.name] }));
   });
-  FORMULAS.forEach((g) =>
-    g.items.forEach((f) => items.push({ type: 'Fórmula', title: f, subtitle: g.group, to: '/formulario', kw: [g.group] }))
-  );
-  Object.entries(SIM_LABELS).forEach(([key, label]) => {
+  LAUNCH_SIMS.forEach((key) => {
+    const label = SIM_LABELS[key];
     items.push({
       type: 'Simulación 3D',
       title: label,

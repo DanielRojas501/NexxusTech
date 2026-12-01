@@ -10,7 +10,7 @@ export default defineConfig({
     dedupe: ['react', 'react-dom'],
   },
   build: {
-    // three.js (~555 KB) es el único chunk grande y se carga solo en Lab/Materia.
+    // three.js (~555 KB) es el único chunk grande; cada simulador se carga diferido (sims/registry.jsx).
     chunkSizeWarningLimit: 600,
     rollupOptions: {
       output: {
@@ -20,9 +20,6 @@ export default defineConfig({
           if (!id.includes('node_modules')) return undefined
           if (/node_modules\/(three)\//.test(id)) return 'vendor-three'
           if (/node_modules\/(katex)\//.test(id)) return 'vendor-katex'
-          if (/node_modules\/(recharts|d3-[a-z-]+|victory-vendor)\//.test(id)) return 'vendor-charts'
-          if (/node_modules\/(react-quill-new|quill|parchment)\//.test(id)) return 'vendor-editor'
-          if (/node_modules\/(react-leaflet|leaflet|@react-leaflet)\//.test(id)) return 'vendor-maps'
           if (/node_modules\/(framer-motion|motion-dom|motion-utils)\//.test(id)) return 'vendor-motion'
           if (/node_modules\/(@radix-ui)\//.test(id)) return 'vendor-radix'
           return undefined

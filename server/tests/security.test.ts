@@ -19,23 +19,27 @@ process.env.APP_URL = 'https://app.example.com';
 process.env.CORS_ORIGIN = 'https://extra.example.com';
 process.env.STRIPE_SECRET_KEY = 'sk_test_dummy';
 process.env.STRIPE_WEBHOOK_SECRET = 'whsec_test_secret';
-process.env.STRIPE_PRICE_MONTHLY = 'price_monthly_test';
-process.env.STRIPE_PRICE_ANNUAL = 'price_annual_test';
+process.env.STRIPE_PRICE_PASS = 'price_pass_test';
+process.env.STRIPE_PRICE_SEMESTER = 'price_semester_test';
 
 const { createApp } = await import('../app.js');
-const { setResetEmailTransport } = await import('../mailer.js');
+const { setMailTransport } = await import('../mailer.js');
 const store = await import('../store.js');
 const { createAccessToken } = await import('../auth.js');
+const { db } = await import('../db.js');
 
 let baseUrl = '';
 let server: ReturnType<ReturnType<typeof createApp>['listen']>;
 const sentEmails: Array<{ to: string; resetUrl: string }> = [];
 
 before(() => {
-  setResetEmailTransport(async (to, resetUrl) => {
-    sentEmails.push({ to, resetUrl });
+  setMailTransport(async (mail) => {
+    if (mail.kind === 'reset') sentEmails.push({ to: mail.to, resetUrl: mail.link });
   });
   server = createApp().listen(0);
+  // Las pruebas que lanzan procesos tardan más que los 5 s de keep-alive de Node: sin esto, fetch reutiliza
+  // un socket que el servidor ya cerró y la siguiente petición falla con ECONNRESET.
+  server.keepAliveTimeout = 60_000;
   baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 });
 after(() => server.close());
@@ -62,8 +66,10 @@ async function call(
 
 let counter = 0;
 async function register(prefix = 'user') {
+  // Esta suite crea más de 30 cuentas desde la misma IP; el límite de registro no es lo que se prueba aquí.
+  await db.query("DELETE FROM rate_limit_hits WHERE key LIKE 'register|%'");
   const email = `${prefix}${++counter}@example.com`;
-  const reply = await call('POST', '/api/auth/register', { body: { email, password: 'Sup3rSecret!' } });
+  const reply = await call('POST', '/api/auth/register', { body: { email, password: 'Sup3rSecret!', accept_terms: true } });
   assert.equal(reply.status, 201, JSON.stringify(reply.body));
   return { email, token: reply.body.token as string, id: reply.body.user.id as string };
 }
@@ -91,11 +97,10 @@ describe('1. Asignación masiva en PATCH /api/auth/me', () => {
       assert.equal(reply.status, 400, `debería rechazar ${JSON.stringify(payload)}`);
     }
     const me = await call('GET', '/api/auth/me', { token });
-    assert.equal(me.body.subscription_status, 'free');
     assert.equal(me.body.xp_points, 0);
     assert.equal(me.body.is_tutor, false);
     assert.equal(me.body.role, 'user');
-    assert.equal((await store.findUserById(id))?.subscription_status, 'free');
+    assert.equal((await store.findUserById(id))?.trial_ends_at, null);
   });
 
   it('permite editar el nombre y la respuesta no expone campos internos', async () => {
@@ -110,6 +115,33 @@ describe('1. Asignación masiva en PATCH /api/auth/me', () => {
 });
 
 // ---------------------------------------------------------------------------
+describe('1b. Aceptación del aviso de privacidad y los términos', () => {
+  it('sin accept_terms: true no se crea la cuenta; con él se guarda la versión que fija el servidor', async () => {
+    const { TERMS_VERSION } = await import('../../src/lib/legal.js');
+    for (const body of [
+      { email: 'sinterminos@example.com', password: 'Sup3rSecret!' },
+      { email: 'sinterminos@example.com', password: 'Sup3rSecret!', accept_terms: false },
+      { email: 'sinterminos@example.com', password: 'Sup3rSecret!', accept_terms: 'true' },
+    ]) {
+      const reply = await call('POST', '/api/auth/register', { body });
+      assert.equal(reply.status, 400, JSON.stringify(body));
+      assert.match(reply.body.error, /aviso de privacidad/);
+    }
+    assert.equal(await store.findUserByEmail('sinterminos@example.com'), undefined, 'no quedó ninguna cuenta a medias');
+
+    const { email } = await register('terms');
+    const user = (await store.findUserByEmail(email))!;
+    assert.equal(user.terms_version, TERMS_VERSION);
+    assert.ok(user.terms_accepted_at);
+    // La versión no la puede fijar el cliente.
+    const forged = await call('POST', '/api/auth/register', {
+      body: { email: 'forja@example.com', password: 'Sup3rSecret!', accept_terms: true, terms_version: 'otra' },
+    });
+    assert.equal(forged.status, 201);
+    assert.equal((await store.findUserByEmail('forja@example.com'))!.terms_version, TERMS_VERSION);
+  });
+});
+
 describe('2. Restablecimiento de contraseña', () => {
   it('nunca devuelve el enlace/token en la respuesta y es idéntica exista o no la cuenta', async () => {
     const { email } = await register('reset');
@@ -150,7 +182,7 @@ describe('3. Validación del JWT', () => {
   it('rechaza tokens forjados con el antiguo secreto estático', async () => {
     const { id } = await register();
     const now = Math.floor(Date.now() / 1000);
-    const claims = { sub: id, iat: now, exp: now + 3600, iss: 'nexxustech', aud: 'nexxustech-web', pwv: 0 };
+    const claims = { sub: id, iat: now, exp: now + 3600, iss: 'nexxus-tech', aud: 'nexxus-tech-web', pwv: 0 };
     const forged = forgeToken('local-development-secret-change-before-deployment', claims);
     assert.equal((await call('GET', '/api/auth/me', { token: forged })).status, 401);
   });
@@ -158,7 +190,7 @@ describe('3. Validación del JWT', () => {
   it('rechaza alg=none, claims faltantes, expirados y firmas alteradas', async () => {
     const { id, token } = await register();
     const now = Math.floor(Date.now() / 1000);
-    const good = { sub: id, iat: now, exp: now + 3600, iss: 'nexxustech', aud: 'nexxustech-web', pwv: 0 };
+    const good = { sub: id, iat: now, exp: now + 3600, iss: 'nexxus-tech', aud: 'nexxus-tech-web', pwv: 0 };
     const cases: Record<string, string> = {
       'alg none': `${b64({ alg: 'none', typ: 'JWT' })}.${b64(good)}.`,
       'alg HS512 declarado': forgeToken(JWT_SECRET, good, { alg: 'HS512', typ: 'JWT' }),
@@ -166,6 +198,9 @@ describe('3. Validación del JWT', () => {
       'expirado': forgeToken(JWT_SECRET, { ...good, exp: now - 10 }),
       'iat en el futuro': forgeToken(JWT_SECRET, { ...good, iat: now + 99999 }),
       'audiencia ajena': forgeToken(JWT_SECRET, { ...good, aud: 'otra-app' }),
+      // Fase 1: la marca única cambió iss/aud; las sesiones con el nombre anterior se cierran.
+      'emisor anterior (nexxustech)': forgeToken(JWT_SECRET, { ...good, iss: 'nexxustech', aud: 'nexxustech-web' }),
+      'emisor anterior (apoyandotec)': forgeToken(JWT_SECRET, { ...good, iss: 'apoyandotec', aud: 'apoyandotec-web' }),
       'payload alterado': `${token.split('.')[0]}.${b64({ ...good, sub: 'otro-usuario' })}.${token.split('.')[2]}`,
     };
     for (const [name, candidate] of Object.entries(cases)) {
@@ -207,6 +242,8 @@ describe('4. Manipulación de reservas (Bookings)', () => {
       },
     });
     assert.equal(profile.status, 201, JSON.stringify(profile.body));
+    // Con cobro en línea solo se reserva a un asesor con Stripe Connect listo (Fase 4).
+    await db.query("UPDATE tutor_profiles SET stripe_account_id = 'acct_' || id, payouts_enabled = true WHERE id = $1", [profile.body.id]);
     return { tutor, profile: profile.body };
   }
   const futureDate = () => new Date(Date.now() + 7 * 864e5).toISOString().slice(0, 10);
@@ -217,14 +254,15 @@ describe('4. Manipulación de reservas (Bookings)', () => {
     const reply = await call('POST', '/api/entities/Booking', {
       token: student.token,
       body: {
-        tutor_id: profile.id, subject: 'calculo', date: futureDate(), hours: 1.5,
+        tutor_id: profile.id, subject: 'calculo', date: futureDate(), time: '10:00', hours: 1.5,
         status: 'confirmed', total_amount: 50, platform_commission: 0, stripe_session_id: 'cs_fake', tutor_name: 'Otro',
       },
     });
     assert.equal(reply.status, 201, JSON.stringify(reply.body));
     assert.equal(reply.body.status, 'pending');
-    assert.equal(reply.body.total_amount, 600); // 400 MXN/h × 1.5 h
-    assert.equal(reply.body.platform_commission, 90); // 15 %
+    assert.equal(reply.body.total_amount, 690); // 400 MXN/h × 1.5 h + 15 % de cargo por servicio
+    assert.equal(reply.body.platform_commission, 90); // el cargo; el asesor recibe sus 600 íntegros
+    assert.equal(reply.body.tutor_payout_cents, 60_000);
     assert.equal(reply.body.tutor_name, 'Ing. Prueba');
     assert.equal(reply.body.stripe_session_id, undefined);
   });
@@ -233,14 +271,14 @@ describe('4. Manipulación de reservas (Bookings)', () => {
     const { profile } = await tutorWithRate(300);
     const student = await register('student');
     const booking = (await call('POST', '/api/entities/Booking', {
-      token: student.token, body: { tutor_id: profile.id, date: futureDate(), hours: 1 },
+      token: student.token, body: { tutor_id: profile.id, date: futureDate(), time: '10:00', hours: 1 },
     })).body;
     const patched = await call('PATCH', `/api/entities/Booking/${booking.id}`, {
       token: student.token,
       body: { total_amount: 1, platform_commission: 0, status: 'confirmed', tutor_id: 'otro', hours: 2 },
     });
     assert.equal(patched.status, 200);
-    assert.equal(patched.body.total_amount, 300);
+    assert.equal(patched.body.total_amount, 345);
     assert.equal(patched.body.status, 'pending');
     assert.equal(patched.body.tutor_id, profile.id);
     assert.equal(patched.body.hours, 1);
@@ -249,7 +287,7 @@ describe('4. Manipulación de reservas (Bookings)', () => {
   it('valida duración, fecha, materia, auto-reserva y un perfil por asesor', async () => {
     const { tutor, profile } = await tutorWithRate(200);
     const student = await register('student');
-    const book = (body: object, token = student.token) => call('POST', '/api/entities/Booking', { token, body });
+    const book = (body: object, token = student.token) => call('POST', '/api/entities/Booking', { token, body: { time: '10:00', ...body } });
     assert.equal((await book({ tutor_id: profile.id, date: futureDate(), hours: 0.01 })).status, 400);
     assert.equal((await book({ tutor_id: profile.id, date: '2001-01-01', hours: 1 })).status, 400);
     assert.equal((await book({ tutor_id: profile.id, date: futureDate(), hours: 1, subject: 'quimica' })).status, 400);
@@ -279,12 +317,33 @@ describe('4. Manipulación de reservas (Bookings)', () => {
     const { profile } = await tutorWithRate(500);
     const student = await register('student');
     const booking = (await call('POST', '/api/entities/Booking', {
-      token: student.token, body: { tutor_id: profile.id, date: futureDate(), hours: 1 },
+      token: student.token, body: { tutor_id: profile.id, date: futureDate(), time: '10:00', hours: 1 },
     })).body;
-    assert.equal(await store.confirmBookingPayment(booking.id, student.id, 'cs_ok', 49_999), 'amount_mismatch', 'monto distinto no confirma');
-    assert.equal(await store.confirmBookingPayment(booking.id, student.id, 'cs_ok', 50_000), 'confirmed');
+    assert.equal(await store.confirmBookingPayment(booking.id, student.id, 'cs_ok', 57_499, 'pi_ok'), 'amount_mismatch', 'monto distinto no confirma');
+    assert.equal(await store.confirmBookingPayment(booking.id, student.id, 'cs_ok', 57_500, 'pi_ok'), 'confirmed');
     assert.equal((await call('DELETE', `/api/entities/Booking/${booking.id}`, { token: student.token })).status, 409);
     assert.equal((await call('PATCH', `/api/entities/Booking/${booking.id}`, { token: student.token, body: { date: futureDate() } })).status, 409);
+  });
+
+  it('un asesor con reservas pagadas no puede borrar su perfil; sin ellas sí (C-1, M-8)', async () => {
+    const { tutor, profile } = await tutorWithRate(300);
+    const student = await register('student');
+    const booking = (await call('POST', '/api/entities/Booking', {
+      token: student.token, body: { tutor_id: profile.id, date: futureDate(), time: '10:00', hours: 1 },
+    })).body;
+    assert.equal(await store.confirmBookingPayment(booking.id, student.id, 'cs_paid_tutor', 34_500, 'pi_paid_tutor'), 'confirmed');
+    const blocked = await call('DELETE', `/api/entities/TutorProfile/${profile.id}`, { token: tutor.token });
+    assert.equal(blocked.status, 409);
+    const mine = await call('GET', `/api/entities/Booking/${booking.id}`, { token: student.token });
+    assert.equal(mine.body.tutor_id, profile.id, 'la reserva pagada conserva a su asesor');
+
+    // Un perfil con solo solicitudes sin pagar sí se puede borrar; las solicitudes se van con él.
+    const other = await tutorWithRate(200);
+    const pending = (await call('POST', '/api/entities/Booking', {
+      token: student.token, body: { tutor_id: other.profile.id, date: futureDate(), time: '10:00', hours: 1 },
+    })).body;
+    assert.equal((await call('DELETE', `/api/entities/TutorProfile/${other.profile.id}`, { token: other.tutor.token })).status, 204);
+    assert.equal((await call('GET', `/api/entities/Booking/${pending.id}`, { token: student.token })).status, 404);
   });
 });
 
@@ -327,24 +386,44 @@ describe('6. CORS y errores', () => {
     const reply = await call('POST', '/api/auth/login', { raw: '{"email": ' });
     assert.equal(reply.status, 400);
     assert.deepEqual(Object.keys(reply.body), ['error']);
-    const filter = await call('GET', `/api/entities/ProfInsight?query=${encodeURIComponent('{oops')}`);
+    const filter = await call('GET', `/api/entities/TutorProfile?query=${encodeURIComponent('{oops')}`);
     assert.equal(filter.status, 400);
   });
 
-  it('no permite filtrar por correo del autor ni expone created_by', async () => {
-    const author = await register('author');
-    await call('POST', '/api/entities/ProfInsight', {
-      token: author.token, body: { subject_id: 'calculo', kind: 'tip', title: 'Tip', body: 'Contenido' },
+  it('Asesores no revela al autor ni permite buscarlo u ordenar por él', async () => {
+    const author = await register('anon');
+    const me = await call('GET', '/api/auth/me', { token: author.token });
+    assert.equal(me.body.full_name, '', 'la parte local del correo (matrícula) no se usa como nombre');
+    const tutor = await call('POST', '/api/entities/TutorProfile', {
+      token: author.token, body: { full_name: 'Ing. Anónimo', subjects_offered: ['calculo'], hourly_rate: 200 },
     });
-    const probe = await call('GET', `/api/entities/ProfInsight?query=${encodeURIComponent(JSON.stringify({ created_by: author.email }))}`);
-    assert.equal(probe.status, 400);
-    const list = await call('GET', '/api/entities/ProfInsight');
-    assert.ok(list.body.length >= 1);
-    for (const item of list.body) {
-      assert.ok(!('created_by' in item), 'el correo del autor no debe salir');
-      assert.ok(!JSON.stringify(item).includes('@example.com'));
+    assert.equal(tutor.status, 201);
+    assert.ok(!('created_by_id' in tutor.body));
+
+    const anonymous = await call('GET', '/api/entities/TutorProfile?limit=500');
+    const logged = await call('GET', '/api/entities/TutorProfile?limit=500', { token: author.token });
+    const single = await call('GET', `/api/entities/TutorProfile/${tutor.body.id}`);
+    assert.equal(anonymous.status, 200, 'el directorio de asesores es público');
+    assert.equal(anonymous.headers.get('x-powered-by'), null);
+    for (const item of [...anonymous.body, ...logged.body, single.body]) {
+      assert.ok(!('created_by' in item) && !('created_by_id' in item) && !('created_by_name' in item), 'expone al autor');
+      assert.ok(!JSON.stringify(item).includes(author.id) && !JSON.stringify(item).includes(author.email));
     }
-    assert.equal(list.headers.get('x-powered-by'), null);
+    for (const query of [{ created_by: author.email }, { created_by_id: author.id }]) {
+      const probe = await call('GET', `/api/entities/TutorProfile?query=${encodeURIComponent(JSON.stringify(query))}`);
+      assert.equal(probe.status, 400, `permite filtrar por ${Object.keys(query)[0]}`);
+    }
+    assert.equal((await call('GET', '/api/entities/TutorProfile?sort=-created_by_name')).status, 400, 'permite ordenar por autor');
+
+    // Los tips de texto libre de la Cátedra anterior ya no existen en la API (Fase 2).
+    assert.equal((await call('GET', '/api/entities/ProfInsight')).status, 404);
+    assert.equal((await call('POST', '/api/entities/ProfInsight', { token: author.token, body: { title: 'x' } })).status, 404);
+
+    // Las entidades privadas siguen funcionando por dueño.
+    await call('POST', '/api/entities/SubjectEvalConfig', { token: author.token, body: { subject_id: 'calculo', mode: 'examen' } });
+    const own = await call('GET', '/api/entities/SubjectEvalConfig', { token: author.token });
+    assert.equal(own.body.length, 1);
+    assert.equal(own.body[0].created_by_id, author.id);
   });
 
   it('GuestFeedback no es accesible por el CRUD genérico', async () => {
@@ -389,19 +468,6 @@ describe('7. Reglas de progresión controladas por el servidor', () => {
     assert.equal((await call('POST', '/api/functions/awardXp', { token, body: { kind: 'diagnostic' } })).body.awarded, 0);
   });
 
-  it('créditos 3D: 3 por día en Free, ilimitados en Premium, no se pueden restablecer desde el cliente', async () => {
-    const { token, id } = await register();
-    const use = () => call('POST', '/api/functions/consume3DCredit', { token });
-    assert.deepEqual((await use()).body.allowed, true);
-    assert.deepEqual((await use()).body.allowed, true);
-    assert.deepEqual((await use()).body.allowed, true);
-    assert.equal((await use()).body.allowed, false);
-    assert.equal((await call('PATCH', '/api/auth/me', { token, body: { daily_3d_credits: 0 } })).status, 400);
-    assert.equal((await use()).body.allowed, false);
-    await store.applySubscriptionState(id, { entitled: true, eventAt: 1 });
-    assert.equal((await use()).body.allowed, true, 'Premium no consume cupo');
-  });
-
   it('la racha la calcula el servidor y solo cuenta al estudiar', async () => {
     const { token } = await register();
     const me = async () => (await call('GET', '/api/auth/me', { token })).body;
@@ -423,7 +489,7 @@ describe('7. Reglas de progresión controladas por el servidor', () => {
 });
 
 // ---------------------------------------------------------------------------
-describe('8. Stripe: webhook y suscripciones fantasma', () => {
+describe('8. Stripe: webhook firmado y montos del servidor', () => {
   const stripe = new Stripe('sk_test_dummy');
   const secret = 'whsec_test_secret';
   async function send(event: object, signed = true) {
@@ -434,41 +500,10 @@ describe('8. Stripe: webhook y suscripciones fantasma', () => {
     });
     return response.status;
   }
-  const subscriptionEvent = (id: string, type: string, status: string, userId: string, created: number) => ({
-    id, object: 'event', type, created,
-    data: { object: { id: 'sub_123', object: 'subscription', status, customer: 'cus_123', metadata: { user_id: userId } } },
-  });
-
   it('rechaza firmas inválidas o ausentes', async () => {
     assert.equal(await send({ id: 'evt_x', type: 'ping' }, false), 400);
     const response = await fetch(`${baseUrl}/api/stripe/webhook`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
     assert.equal(response.status, 400);
-  });
-
-  it('revoca Premium al cancelarse la suscripción y la reactiva si sigue activa', async () => {
-    const { token, id } = await register();
-    const now = Math.floor(Date.now() / 1000);
-    assert.equal(await send(subscriptionEvent('evt_1', 'customer.subscription.created', 'active', id, now), true), 200);
-    assert.equal((await call('GET', '/api/auth/me', { token })).body.subscription_status, 'premium');
-
-    assert.equal(await send(subscriptionEvent('evt_2', 'customer.subscription.deleted', 'canceled', id, now + 10)), 200);
-    assert.equal((await call('GET', '/api/auth/me', { token })).body.subscription_status, 'free', 'cancelación ⇒ Premium revocado');
-
-    // Un evento viejo que llega tarde no debe revivir Premium.
-    assert.equal(await send(subscriptionEvent('evt_3', 'customer.subscription.updated', 'active', id, now + 5)), 200);
-    assert.equal((await call('GET', '/api/auth/me', { token })).body.subscription_status, 'free', 'evento fuera de orden ignorado');
-  });
-
-  it('es idempotente por event.id y conserva Premium en past_due (periodo de gracia)', async () => {
-    const { token, id } = await register();
-    const now = Math.floor(Date.now() / 1000);
-    await send(subscriptionEvent('evt_10', 'customer.subscription.updated', 'past_due', id, now));
-    assert.equal((await call('GET', '/api/auth/me', { token })).body.subscription_status, 'premium');
-    await send(subscriptionEvent('evt_11', 'customer.subscription.updated', 'unpaid', id, now + 1));
-    assert.equal((await call('GET', '/api/auth/me', { token })).body.subscription_status, 'free');
-    // Reenvío exacto del evento 10 (reintento de Stripe) no cambia nada.
-    await send(subscriptionEvent('evt_10', 'customer.subscription.updated', 'past_due', id, now));
-    assert.equal((await call('GET', '/api/auth/me', { token })).body.subscription_status, 'free');
   });
 
   it('el checkout de reserva usa el monto del servidor y exige configuración', async () => {
@@ -479,5 +514,52 @@ describe('8. Stripe: webhook y suscripciones fantasma', () => {
     assert.equal(ghost.status, 404);
     const unknown = await call('POST', '/api/functions/createCheckoutSession', { token: student.token, body: { kind: 'otra-cosa' } });
     assert.equal(unknown.status, 400);
+  });
+});
+
+describe('Fase 6: sesiones, CSP y fotos (M-4, B-7, B-8)', () => {
+  it('la respuesta trae la CSP (Report-Only por defecto) y el x-request-id', async () => {
+    const reply = await call('GET', '/api/health');
+    const csp = reply.headers.get('content-security-policy-report-only') ?? '';
+    assert.match(csp, /default-src 'self'/);
+    assert.match(csp, /frame-ancestors 'none'/);
+    assert.match(csp, /report-uri \/api\/csp-report/);
+    assert.ok(reply.headers.get('x-request-id'));
+    const csp1 = await fetch(`${baseUrl}/api/csp-report`, {
+      method: 'POST', headers: { 'Content-Type': 'application/csp-report' },
+      body: JSON.stringify({ 'csp-report': { 'violated-directive': 'script-src', 'blocked-uri': 'https://evil.example/x.js?token=1' } }),
+    });
+    assert.equal(csp1.status, 204);
+    const [row] = await db.query("SELECT props FROM events WHERE name = 'csp_violation' ORDER BY id DESC LIMIT 1");
+    assert.deepEqual(row.props, { directive: 'script-src', blocked: 'https://evil.example/x.js' }, 'sin la query');
+  });
+
+  it('un token de hace 25 h ya no vale; refresh renueva uno vigente; logout-all invalida todos', async () => {
+    const { token, id } = await register('sess');
+    const [user] = await db.query('SELECT token_version FROM users WHERE id = $1', [id]);
+    const now = Math.floor(Date.now() / 1000);
+    const old = forgeToken(JWT_SECRET, { sub: id, iat: now - 25 * 3600, exp: now - 3600, iss: 'nexxus-tech', aud: 'nexxus-tech-web', pwv: user.token_version });
+    assert.equal((await call('GET', '/api/auth/me', { token: old })).status, 401);
+
+    const refreshed = await call('POST', '/api/auth/refresh', { token, body: {} });
+    assert.equal(refreshed.status, 200);
+    const claims = JSON.parse(Buffer.from(refreshed.body.token.split('.')[1], 'base64url').toString());
+    assert.equal(claims.exp - claims.iat, 24 * 3600, 'sesión de 24 h');
+
+    assert.equal((await call('POST', '/api/auth/logout-all', { token, body: {} })).status, 200);
+    for (const t of [token, refreshed.body.token]) {
+      assert.equal((await call('GET', '/api/auth/me', { token: t })).status, 401, 'todos los tokens previos dejan de valer');
+      assert.equal((await call('POST', '/api/auth/refresh', { token: t, body: {} })).status, 401);
+    }
+  });
+
+  it('la foto del asesor solo con https; las http viejas no se muestran', async () => {
+    const tutor = await register('foto');
+    const body = { full_name: 'Ing. Foto', subjects_offered: ['calculo'], hourly_rate: 200 };
+    assert.equal((await call('POST', '/api/entities/TutorProfile', { token: tutor.token, body: { ...body, photo_url: 'http://pixel.example/a.png' } })).status, 400);
+    const created = await call('POST', '/api/entities/TutorProfile', { token: tutor.token, body: { ...body, photo_url: 'https://cdn.example/a.png' } });
+    assert.equal(created.body.photo_url, 'https://cdn.example/a.png');
+    await db.query("UPDATE tutor_profiles SET photo_url = 'http://pixel.example/a.png' WHERE id = $1", [created.body.id]);
+    assert.ok(!('photo_url' in (await call('GET', `/api/entities/TutorProfile/${created.body.id}`)).body));
   });
 });

@@ -13,6 +13,7 @@ export default function Register() {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
+  const [acceptTerms, setAcceptTerms] = useState(false);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
 
@@ -25,7 +26,7 @@ export default function Register() {
     }
     setLoading(true);
     try {
-      await api.auth.register({ email, password });
+      await api.auth.register({ email, password, acceptTerms });
       exitGuestSession();
       window.location.href = safeReturnTo();
     } catch (err) {
@@ -110,7 +111,22 @@ export default function Register() {
             />
           </div>
         </div>
-        <Button type="submit" className="w-full h-12 font-medium" disabled={loading}>
+        <label className="flex items-start gap-2.5 text-sm text-muted-foreground">
+          <input
+            type="checkbox"
+            checked={acceptTerms}
+            onChange={(e) => setAcceptTerms(e.target.checked)}
+            className="mt-0.5 h-4 w-4 shrink-0 accent-primary"
+            required
+          />
+          <span>
+            Acepto el{" "}
+            <Link to="/privacidad" target="_blank" className="text-primary font-medium hover:underline">aviso de privacidad</Link>
+            {" "}y los{" "}
+            <Link to="/terminos" target="_blank" className="text-primary font-medium hover:underline">términos y condiciones</Link>.
+          </span>
+        </label>
+        <Button type="submit" className="w-full h-12 font-medium" disabled={loading || !acceptTerms}>
           {loading ? (
             <><Loader2 className="w-4 h-4 mr-2 animate-spin" />Creando cuenta...</>
           ) : "Crear cuenta"}

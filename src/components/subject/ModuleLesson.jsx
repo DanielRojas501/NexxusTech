@@ -1,10 +1,11 @@
 import { FileDown } from 'lucide-react';
 import WorkedExample from './WorkedExample';
 import ExerciseItem from './ExerciseItem';
+import { exerciseId } from '@/lib/contentIds';
 
 const Label = ({ children }) => <div className="text-[11px] uppercase tracking-widest text-muted-foreground mb-2">{children}</div>;
 
-export default function ModuleLesson({ module, index, subjectName, onExerciseCorrect }) {
+export default function ModuleLesson({ module, index, subjectId, subjectName, reviews = {}, onExerciseCorrect }) {
   const exportPdf = async () => {
     // jsPDF pesa ~400 KB: solo se descarga cuando el usuario exporta.
     const { jsPDF } = await import('jspdf');
@@ -13,7 +14,7 @@ export default function ModuleLesson({ module, index, subjectName, onExerciseCor
     doc.setFontSize(15); doc.setTextColor(17, 24, 39);
     doc.text(module.title, 14, y);
     doc.setFontSize(10); doc.setTextColor(110);
-    doc.text(`ApoyandoTec · ${subjectName}`, 14, y + 6);
+    doc.text(`Nexxus Tech · ${subjectName}`, 14, y + 6);
     y += 16;
     const block = (label, text) => {
       doc.setFontSize(10); doc.setTextColor(6, 182, 212);
@@ -28,7 +29,7 @@ export default function ModuleLesson({ module, index, subjectName, onExerciseCor
     block('FORMULA CLAVE', module.formula);
     block('EJEMPLO RESUELTO', `${module.example.statement} Pasos: ${module.example.steps.join(' / ')}. Resultado: ${module.example.result}`);
     module.exercises.forEach((ex, i) => block(`EJERCICIO ${i + 1}`, ex.q));
-    doc.save(`ApoyandoTec - ${module.title}.pdf`);
+    doc.save(`Nexxus Tech - ${module.title}.pdf`);
   };
 
   return (
@@ -56,7 +57,10 @@ export default function ModuleLesson({ module, index, subjectName, onExerciseCor
       <div>
         <Label>Banco de ejercicios</Label>
         <div className="grid md:grid-cols-2 gap-3">
-          {module.exercises.map((ex, i) => <ExerciseItem key={i} ex={ex} n={i + 1} onCorrect={onExerciseCorrect ? () => onExerciseCorrect(index) : null} />)}
+          {module.exercises.map((ex, i) => {
+            const contentId = subjectId ? exerciseId(subjectId, index, i) : null;
+            return <ExerciseItem key={i} ex={ex} n={i + 1} contentId={contentId} review={reviews[contentId]} onCorrect={onExerciseCorrect ? () => onExerciseCorrect(index) : null} />;
+          })}
         </div>
       </div>
     </article>

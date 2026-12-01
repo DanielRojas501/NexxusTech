@@ -33,11 +33,14 @@ export const AuthProvider = ({ children }) => {
     setIsLoadingAuth(true);
     try {
       const currentUser = await api.auth.me();
+      // La sesión dura 24 h (Fase 6): si le queda poco, se renueva sin pedir login. Si falla, sigue la actual.
+      api.auth.refreshIfNeeded().catch(() => {});
       setUser(currentUser);
       setIsAuthenticated(true);
       setAuthError(null);
     } catch (error) {
-      clearAccessToken();
+      // Solo un 401 significa sesión inválida; con el servidor caído el token se conserva.
+      if (error.status === 401) clearAccessToken();
       setUser(null);
       setIsAuthenticated(false);
       setAuthError(error.status === 401 ? { type: 'auth_required', message: error.message } : {

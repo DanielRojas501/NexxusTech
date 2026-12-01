@@ -1,44 +1,19 @@
 // @ts-check
 import { api } from '@/api/apiClient';
-import { updateGuestProfile } from '@/lib/guestStore';
+import { localDay } from '@/lib/streakRules';
 
-export const FREE_DAILY_3D = 3;
-export const COMMISSION_RATE = 0.15;
+/** "Hoy" en Saltillo (no en UTC): a las 19:00 locales el UTC ya es mañana. */
+export const todayKey = () => localDay();
 
-// Planes Premium (solo presentación). Los IDs de precio de Stripe viven en el servidor
-// (STRIPE_PRICE_MONTHLY / STRIPE_PRICE_ANNUAL); el cliente solo elige 'monthly' o 'annual'.
-export const PLANS = [
-  { id: 'monthly', label: 'Mensual', price: 99, unit: 'MXN/mes' },
-  { id: 'annual', label: 'Anual', price: 949, unit: 'MXN/año' },
-];
+/** Centavos de MXN → "$69" o "$172.50". */
+export const mxn = (cents) => `$${(cents / 100).toFixed(cents % 100 ? 2 : 0)}`;
 
-export const isPremium = (user) => user?.subscription_status === 'premium';
-
-export const todayKey = () => new Date().toISOString().slice(0, 10);
-
-// Estado del contador diario de consultas 3D (plan Free: 3 por día)
-export function get3DState(profile) {
-  const used = profile?.daily_reset_date === todayKey() ? profile?.daily_3d_credits || 0 : 0;
-  const remaining = Math.max(FREE_DAILY_3D - used, 0);
-  return { used, remaining, blocked: remaining <= 0 };
+/** Lo que paga el alumno por una asesoría: la tarifa íntegra del asesor + el cargo por servicio (igual que el servidor). */
+export function bookingPrice(hourlyRate, hours, feeRate = 0.15) {
+  const tutorCents = Math.round((hourlyRate || 0) * hours * 100);
+  const feeCents = Math.round(tutorCents * feeRate);
+  return { tutorCents, feeCents, totalCents: tutorCents + feeCents };
 }
-
-export async function consume3DCredit(profile) {
-  // Cuenta real: el contador vive en el servidor (no se puede reiniciar desde el cliente).
-  if (profile?.id && !profile?.is_guest) {
-    const result = await api.functions.invoke('consume3DCredit', {});
-    return { allowed: !!result.allowed, used: result.used, remaining: result.remaining };
-  }
-  const state = get3DState(profile);
-  if (state.blocked) return { allowed: false, ...state };
-  const used = state.used + 1;
-  if (profile?.is_guest) {
-    updateGuestProfile({ daily_3d_credits: used, daily_reset_date: todayKey() });
-  }
-  return { allowed: true, used, remaining: Math.max(FREE_DAILY_3D - used, 0) };
-}
-
-export const commissionOf = (total) => Math.round(total * COMMISSION_RATE * 100) / 100;
 
 /**
  * Abre Stripe Checkout. Debe llamarse directo desde un onClick:

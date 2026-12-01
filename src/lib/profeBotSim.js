@@ -1,8 +1,8 @@
 // Profe Bot simulado: tutor socrático sin IA, para el modo invitado y cuando el
-// servidor no tiene AI_API_KEY. Sigue las reglas del prompt real: nunca da la
+// servidor no tiene ANTHROPIC_API_KEY. Sigue las reglas del prompt real: nunca da la
 // solución ni confirma resultados, responde con 1-2 preguntas o una micro-pista.
 //
-// ponytail: reglas por palabras clave; cambia a la IA real configurando AI_API_KEY en el servidor.
+// ponytail: reglas por palabras clave; cambia a la IA real configurando ANTHROPIC_API_KEY en el servidor.
 import { normalize } from './check';
 
 // Cada tema escala en 3 pasos: ubicar el concepto → plantear → micro-pista.

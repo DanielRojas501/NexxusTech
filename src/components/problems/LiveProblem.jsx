@@ -4,6 +4,8 @@ import { SIMS } from '@/components/sims/registry';
 import ParamSlider from '@/components/sims/ParamSlider';
 import StepInput from './StepInput';
 import { fmt } from '@/lib/check';
+import ReportError from '@/components/feedback/ReportError';
+import { CONTENT, liveId } from '@/lib/contentIds';
 
 export default function LiveProblem({ problem }) {
   const [p, setP] = useState(() => Object.fromEntries(problem.params.map((x) => [x.key, x.default])));
@@ -28,6 +30,7 @@ export default function LiveProblem({ problem }) {
         <div className="space-y-3">
           {problem.steps.map((s, i) => <StepInput key={key + i} step={s} index={i} params={p} />)}
         </div>
+        {CONTENT.has(liveId(problem.id)) && <ReportError contentId={liveId(problem.id)} />}
         <button onClick={() => setShowSol((v) => !v)} className="flex items-center gap-2 text-sm text-muted-foreground hover:text-foreground">
           {showSol ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />} {showSol ? 'Ocultar' : 'Ver'} procedimiento completo
         </button>

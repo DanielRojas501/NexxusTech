@@ -1,6 +1,8 @@
 // Shared by the auth pages to validate post-login redirects.
 
-export const isAuthPage = () => /^\/(login|register|forgot-password|reset-password)\/?$/.test(window.location.pathname);
+// Páginas que se ven sin sesión: con una sesión vencida no deben mandar al login.
+export const isAuthPage = () =>
+  /^\/(login|register|forgot-password|reset-password|verificar-correo|privacidad|terminos|reembolsos)?\/?$/.test(window.location.pathname);
 
 // Resolve ?returnTo= to a safe same-origin path, else "/".
 //

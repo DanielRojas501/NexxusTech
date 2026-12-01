@@ -5,7 +5,10 @@ import FormulaSheet from './FormulaSheet';
 
 const mmss = (s) => `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
 
-export default function ExamRunner({ questions, minutes, onFinish }) {
+/** `format`: formato de evaluación del profe (si el alumno lo eligió); sin calculadora o formulario, no se ofrecen. */
+export default function ExamRunner({ questions, minutes, onFinish, format = null }) {
+  const allowCalculator = format?.allows_calculator !== 'no';
+  const allowFormulaSheet = format?.allows_formula_sheet !== 'no';
   const [idx, setIdx] = useState(0);
   const [answers, setAnswers] = useState({});
   const [left, setLeft] = useState(minutes * 60);
@@ -28,8 +31,8 @@ export default function ExamRunner({ questions, minutes, onFinish }) {
       <div className="panel p-3 sm:p-4 flex items-center justify-between gap-3 sticky top-20 z-30 bg-card/90">
         <div className={`flex items-center gap-2 font-mono text-lg sm:text-xl ${left < 120 ? 'text-destructive animate-pulse' : 'text-cyan-300'}`}><Clock className="w-5 h-5" />{mmss(Math.max(left, 0))}</div>
         <div className="flex items-center gap-2">
-          <button onClick={() => setCalc((v) => !v)} className={`flex items-center gap-2 px-3 py-2 rounded-lg text-sm ${calc ? 'bg-primary text-primary-foreground' : 'bg-secondary hover:bg-secondary/70'}`}><CalcIcon className="w-4 h-4" /><span className="hidden sm:inline">Calculadora</span></button>
-          <FormulaSheet />
+          {allowCalculator && <button onClick={() => setCalc((v) => !v)} className={`flex items-center gap-2 px-3 py-2 rounded-lg text-sm ${calc ? 'bg-primary text-primary-foreground' : 'bg-secondary hover:bg-secondary/70'}`}><CalcIcon className="w-4 h-4" /><span className="hidden sm:inline">Calculadora</span></button>}
+          {allowFormulaSheet && <FormulaSheet />}
           <button onClick={finish} className="flex items-center gap-2 px-3 py-2 rounded-lg bg-primary text-primary-foreground text-sm font-medium hover:brightness-110"><Send className="w-4 h-4" /><span className="hidden sm:inline">Entregar</span></button>
         </div>
       </div>

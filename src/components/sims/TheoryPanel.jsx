@@ -2,10 +2,12 @@ import { BookOpen, FileDown } from 'lucide-react';
 import MathText from '@/components/ui/MathText';
 import { Button } from '@/components/ui/button';
 import { THEORY } from '@/data/simTheory';
+import ReportError, { ReviewedBy } from '@/components/feedback/ReportError';
+import { CONTENT, simId } from '@/lib/contentIds';
 
 const stripTex = (s) => s.replace(/\$\$?/g, '');
 
-export default function TheoryPanel({ theoryKey }) {
+export default function TheoryPanel({ theoryKey, review }) {
   const t = THEORY[theoryKey];
   if (!t) return null;
 
@@ -100,6 +102,12 @@ export default function TheoryPanel({ theoryKey }) {
           ))}
         </ul>
       </div>
+      {CONTENT.has(simId(theoryKey)) && (
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-3">
+          <ReviewedBy review={review} />
+          <ReportError contentId={simId(theoryKey)} />
+        </div>
+      )}
     </aside>
   );
 }

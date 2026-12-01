@@ -1,4 +1,7 @@
 import { BadgeCheck, CalendarPlus, Clock, Star } from 'lucide-react';
+import { SUBJECTS } from '@/data/subjects';
+
+const subjectLabel = (s) => SUBJECTS.find((x) => x.id === s)?.name || s;
 import { Button } from '@/components/ui/button';
 
 export default function TutorCard({ tutor, onBook }) {
@@ -32,14 +35,21 @@ export default function TutorCard({ tutor, onBook }) {
 
       <div className="flex flex-wrap gap-1.5">
         {subjects.map((s) => (
-          <span key={s} className="rounded-full bg-secondary px-2.5 py-0.5 text-[11px] text-muted-foreground">{s}</span>
+          <span key={s} className="rounded-full bg-secondary px-2.5 py-0.5 text-[11px] text-muted-foreground">{subjectLabel(s)}</span>
         ))}
       </div>
+
+      {tutor.match && (
+        <p className={`text-xs ${tutor.match === 'professor' ? 'text-verde-400' : 'text-muted-foreground'}`}>
+          {tutor.match === 'professor' ? `Llevó la materia con ${tutor.professor_name || 'tu profe'}` : `Llevó la materia${tutor.professor_name ? ` con ${tutor.professor_name}` : ''}`}
+          {tutor.grade ? ` · sacó ${tutor.grade}` : ''}
+        </p>
+      )}
 
       <div className="mt-auto flex items-center justify-between gap-3 pt-1">
         <div className="text-xs font-mono text-muted-foreground flex flex-col gap-0.5">
           <span className="text-base font-semibold text-foreground">${tutor.hourly_rate}<span className="text-xs font-normal">/h</span></span>
-          <span className="inline-flex items-center gap-1"><Star className="w-3 h-3 text-dorado-300" />{Number(tutor.rating || 5).toFixed(1)} · {tutor.total_sessions || 0} <Clock className="w-3 h-3" /> sesiones</span>
+          <span className="inline-flex items-center gap-1"><Star className="w-3 h-3 text-dorado-300" />{tutor.total_sessions ? `${Number(tutor.rating).toFixed(1)} · ${tutor.total_sessions}` : 'Nuevo'} {tutor.total_sessions ? <><Clock className="w-3 h-3" /> sesiones</> : null}</span>
         </div>
         <Button size="sm" onClick={() => onBook(tutor)}>
           <CalendarPlus className="w-3.5 h-3.5 mr-1.5" /> Agendar

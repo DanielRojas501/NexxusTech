@@ -21,6 +21,8 @@ const AREA_SEC = 5e-4; // m² (área del perfil)
 const E_MOD = 2e11; // Pa (acero)
 const EA = E_MOD * AREA_SEC;
 const SIGMA_LIMIT = 150; // MPa (límite de diseño)
+/** Esfuerzo axial en MPa a partir de la fuerza del miembro en N: σ = |N| / A. */
+export const stressMPa = (forceN) => Math.abs(forceN) / AREA_SEC / 1e6;
 
 function solveLinear(A, b) {
   const n = b.length;
@@ -235,7 +237,7 @@ export function createTrussScene(mount, onTelemetry, onHover) {
       label: `Miembro ${a + 1}–${c + 1} (perfil I)`,
       detail: () => {
         const N = current.forces[k] / 1000;
-        const sigma = Math.abs(current.forces[k]) / 1000 / AREA_SEC;
+        const sigma = stressMPa(current.forces[k]);
         const delta = (Math.abs(current.forces[k]) * lenArr[k]) / EA * 1000;
         return `N = ${N.toFixed(2)} kN (${N >= 0 ? 'tensión' : 'compresión'}) · σ = ${sigma.toFixed(1)} MPa · δ = ${delta.toFixed(3)} mm`;
       },
@@ -337,7 +339,7 @@ export function createTrussScene(mount, onTelemetry, onHover) {
     let maxDisp = 0;
     for (let i = 0; i < NODES.length; i++) maxDisp = Math.max(maxDisp, Math.hypot(current.u[2 * i], current.u[2 * i + 1]));
     onTelemetry && onTelemetry({
-      maxStress: smax / 1000 / AREA_SEC,
+      maxStress: stressMPa(smax),
       maxN: smax / 1000,
       R0y: R0y / 1000,
       R6y: R6y / 1000,

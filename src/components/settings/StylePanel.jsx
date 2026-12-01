@@ -1,11 +1,20 @@
-import { X, Palette, Sun, Moon, Sparkles } from 'lucide-react';
+import { X, Palette, Sun, Moon, Sparkles, LogOut } from 'lucide-react';
+import { api } from '@/api/apiClient';
+import { useAuth } from '@/lib/AuthContext';
 import { PRESETS, VECTOR_COLORS, useTheme } from '@/lib/ThemeContext';
 import { Slider } from '@/components/ui/slider';
 import { Switch } from '@/components/ui/switch';
 
 export default function StylePanel({ open, onClose }) {
   const { prefs, update } = useTheme();
+  const { user } = useAuth();
   if (!open) return null;
+  /** B-7: invalida todos los tokens de la cuenta, incluido el de este dispositivo. */
+  const logoutEverywhere = async () => {
+    if (!window.confirm('¿Cerrar tu sesión en todos tus dispositivos, incluido este?')) return;
+    await api.auth.logoutAll().catch(() => {});
+    window.location.assign('/login');
+  };
 
   return (
     <div className="fixed inset-0 z-[60] flex items-end sm:items-center justify-center p-3 sm:p-6">
@@ -13,7 +22,7 @@ export default function StylePanel({ open, onClose }) {
       <div className="relative w-full max-w-md max-h-[88vh] overflow-y-auto rounded-2xl border border-dorado-700/40 bg-card shadow-2xl shadow-black/50">
         <div className="flex items-center justify-between px-5 py-4 border-b border-border">
           <span className="flex items-center gap-2 font-heading font-semibold">
-            <Palette className="w-4 h-4 text-dorado-400" /> MI ESTILO ITS
+            <Palette className="w-4 h-4 text-dorado-400" /> Mi estilo
           </span>
           <button onClick={onClose} className="p-1.5 rounded-lg text-muted-foreground hover:text-foreground hover:bg-secondary">
             <X className="w-4 h-4" />
@@ -22,7 +31,7 @@ export default function StylePanel({ open, onClose }) {
 
         <div className="p-5 space-y-6">
           <section>
-            <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground mb-3">Tema institucional · ITS</p>
+            <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground mb-3">Tema</p>
             <div className="grid gap-2.5">
               {PRESETS.map((preset) => {
                 const active = prefs.preset === preset.id;
@@ -75,7 +84,7 @@ export default function StylePanel({ open, onClose }) {
                 <span className="text-sm font-medium flex items-center gap-1.5">
                   <Moon className="w-3.5 h-3.5 text-dorado-300" /> Modo oscuro automático
                 </span>
-                <p className="text-xs text-muted-foreground mt-0.5">Activa el tema nocturno de 20:00 a 07:00 (hora local).</p>
+                <p className="text-xs text-muted-foreground mt-0.5">En el tema Original, pasa a la versión nocturna de 20:00 a 07:00 (hora local).</p>
               </div>
               <Switch checked={prefs.autoDark} onCheckedChange={(v) => update({ autoDark: v })} />
             </div>
@@ -103,6 +112,13 @@ export default function StylePanel({ open, onClose }) {
               </div>
             </div>
           </section>
+          {user && !user.is_guest && (
+            <section className="border-t border-border pt-4">
+              <button onClick={logoutEverywhere} className="flex items-center gap-2 text-sm text-muted-foreground hover:text-destructive">
+                <LogOut className="w-4 h-4" /> Cerrar sesión en todos mis dispositivos
+              </button>
+            </section>
+          )}
         </div>
       </div>
     </div>

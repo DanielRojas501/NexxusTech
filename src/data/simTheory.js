@@ -40,7 +40,7 @@ export const THEORY = {
       { sym: 'Z_1, Z_2', desc: 'Número de dientes del engrane motriz y conducido' },
       { sym: 'm', desc: 'Módulo (define el tamaño del diente, en mm)' },
       { sym: 'r_p', desc: 'Radio primitivo: $r_p = mZ/2$' },
-      { sym: '\\omega', desc: 'Velocidad angular (RPM)' },
+      { sym: '\\omega', desc: 'Velocidad angular (rad/s); desde RPM: $\\omega = 2\\pi \\cdot \\text{RPM}/60$' },
       { sym: 'T', desc: 'Torque transmitido (N·m)' },
     ],
     notes: [
@@ -62,12 +62,12 @@ export const THEORY = {
     ],
     vars: [
       { sym: 'N', desc: 'Fuerza axial del miembro (+ tensión, − compresión)' },
-      { sym: 'A', desc: 'Área de sección transversal: $1\\times10^{-3}\\ \\text{m}^2$' },
+      { sym: 'A', desc: 'Área de sección transversal: $5\\times10^{-4}\\ \\text{m}^2$' },
       { sym: 'E', desc: 'Módulo de Young del material' },
       { sym: 'm, r, j', desc: 'Miembros, reacciones y nodos de la armadura' },
     ],
     notes: [
-      'Con $A = 10^{-3}\\ \\text{m}^2$, cada kN equivale exactamente a 1 MPa de esfuerzo.',
+      'Con $A = 5\\times10^{-4}\\ \\text{m}^2$, cada kN equivale exactamente a 2 MPa de esfuerzo.',
       'Los cordones superiores suelen trabajar a compresión; los inferiores, a tensión.',
       'Si $m + r = 2j$ la armadura es estáticamente determinada: el método de nodos basta.',
     ],

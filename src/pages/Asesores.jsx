@@ -4,44 +4,79 @@ import Pills from '@/components/sims/Pills';
 import TutorCard from '@/components/asesores/TutorCard';
 import ApplyTutorDialog from '@/components/asesores/ApplyTutorDialog';
 import BookingDialog from '@/components/monetization/BookingDialog';
-import AdBanner from '@/components/monetization/AdBanner';
-import CheckoutSuccess from '@/components/monetization/CheckoutSuccess';
-import { api } from '@/api/apiClient';
+import { api, getPublicConfig } from '@/api/apiClient';
 import { useAuth } from '@/lib/AuthContext';
-import { isPremium } from '@/lib/monetization';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
+import MyTutorPanel from '@/components/asesores/MyTutorPanel';
+import { SUBJECTS } from '@/data/subjects';
 
-export const SUBJECT_OPTIONS = [
-  { id: 'Cálculo', label: 'Cálculo' },
-  { id: 'Estática', label: 'Estática' },
-  { id: 'Termodinámica', label: 'Termodinámica' },
-  { id: 'Física', label: 'Física' },
-  { id: 'Programación', label: 'Programación' },
-  { id: 'Química', label: 'Química' },
-  { id: 'Álgebra', label: 'Álgebra' },
-];
+/** Materias que puede ofrecer un asesor: las de lanzamiento (mismos ids que reservas y "Me atoré"). */
+export const SUBJECT_OPTIONS = SUBJECTS.map((s) => ({ id: s.id, label: s.name }));
 
 const STATUS_LABEL = {
+  requested: 'Solicitud enviada',
+  declined: 'Rechazada',
+  awaiting_payment: 'Pago en curso',
   pending: 'Por pagar',
   confirmed: 'Confirmada',
-  completed: 'Completada',
+  completed: 'Impartida',
+  paid_out: 'Completada',
+  cancelled: 'Cancelada',
+  refunded: 'Reembolsada',
+  disputed: 'En aclaración',
+  reported: 'Reportada: la revisamos',
 };
+
+// Desde "Me atoré" se llega con ?subject=<materia>&professor=<profe>&conversation=<pista>.
+const params = () => new URLSearchParams(window.location.search);
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const uuidParam = (name) => (UUID.test(params().get(name) || '') ? params().get(name) : undefined);
 
 export default function Asesores() {
   const { user } = useAuth();
-  const [subject, setSubject] = useState('todas');
+  const [subject, setSubject] = useState(() => (SUBJECTS.some((s) => s.id === params().get('subject')) ? params().get('subject') : 'todas'));
+  // El profe y la pista solo valen para la materia con la que se llegó; al cambiar de materia se olvidan.
+  const [origin] = useState(() => ({ subject: params().get('subject'), professor: uuidParam('professor'), conversation: uuidParam('conversation') }));
+  const fromLoop = subject === origin.subject;
+  const professorId = fromLoop ? origin.professor : undefined;
+  const conversationId = fromLoop ? origin.conversation : undefined;
+  const [payments, setPayments] = useState(null);
+  const { checkUserAuth } = useAuth();
+  useEffect(() => {
+    getPublicConfig().then((c) => setPayments(!!c.booking_payments_enabled)).catch(() => setPayments(false));
+  }, []);
   const [tutors, setTutors] = useState([]);
   const [loadingTutors, setLoadingTutors] = useState(true);
   const [bookings, setBookings] = useState([]);
   const [bookingTutor, setBookingTutor] = useState(null);
   const [applyOpen, setApplyOpen] = useState(false);
+  const [actionError, setActionError] = useState('');
+
+  /** Cancelar (reembolso según la política) o confirmar que se impartió (libera el pago al asesor). */
+  const act = async (booking, action) => {
+    setActionError('');
+    if (action === 'cancel' && !window.confirm('¿Cancelar la asesoría? El reembolso sigue la política de cancelación.')) return;
+    if (action === 'no-show' && !window.confirm('¿El asesor no se presentó? Congelamos su pago y revisamos tu caso.')) return;
+    try {
+      if (action === 'cancel') await api.billing.cancelBooking(booking.id);
+      else if (action === 'no-show') await api.billing.reportNoShow(booking.id);
+      else await api.billing.confirmBooking(booking.id);
+      const status = { cancel: 'cancelled', 'no-show': 'reported', confirm: 'paid_out' }[action];
+      setBookings((list) => list.map((b) => (b.id === booking.id ? { ...b, status } : b)));
+    } catch (e) {
+      setActionError(e.message || 'No se pudo completar la acción.');
+    }
+  };
 
   useEffect(() => {
     let cancelled = false;
     setLoadingTutors(true);
-    api.entities.TutorProfile
-      .filter(subject === 'todas' ? {} : { subjects_offered: subject }, { sort: '-total_sessions', limit: 50 })
+    // Con una materia de lanzamiento: quienes la llevaron, primero con tu profe. Si no, el directorio completo.
+    const launch = SUBJECTS.some((s) => s.id === subject);
+    (launch
+      ? api.tutors.forSubject(subject, professorId)
+      : api.entities.TutorProfile.filter(subject === 'todas' ? {} : { subjects_offered: subject }, { sort: '-total_sessions', limit: 50 }))
       .then((page) => {
         if (!cancelled) setTutors(page || []);
       })
@@ -54,7 +89,7 @@ export default function Asesores() {
     return () => {
       cancelled = true;
     };
-  }, [subject]);
+  }, [subject, professorId]);
 
   useEffect(() => {
     let cancelled = false;
@@ -75,14 +110,16 @@ export default function Asesores() {
 
   return (
     <div className="space-y-10">
-      <CheckoutSuccess />
       <section className="space-y-6">
         <div className="flex flex-wrap items-end justify-between gap-4">
           <div>
-            <span className="text-xs uppercase tracking-widest text-dorado-300">Red de Asesores & Asesorías · ITS/UCA</span>
+            <span className="text-xs uppercase tracking-widest text-dorado-300">Red de asesores</span>
             <h1 className="text-3xl sm:text-4xl font-bold mt-2">Asesorías de ingeniería</h1>
             <p className="text-muted-foreground mt-2 max-w-2xl">
-              Agenda sesiones con ingenieros, egresados y estudiantes avanzados verificados. El pago se procesa con Stripe y la plataforma retiene el 15% de comisión.
+              Encuentra a alguien que ya pasó la materia, de preferencia con tu profe.{' '}
+              {payments
+                ? 'Pagas en línea con Stripe: el asesor recibe su tarifa completa y tú pagas un cargo por servicio del 15 %.'
+                : 'Por ahora envías una solicitud y se ponen de acuerdo por correo; el pago en línea llega pronto.'}
             </p>
           </div>
           {user && !user.is_guest ? (
@@ -102,7 +139,7 @@ export default function Asesores() {
 
         <div className="overflow-x-auto -mx-4 px-4 sm:mx-0 sm:px-0">
           <Pills
-            options={[{ id: 'todas', label: 'Todas' }, ...SUBJECT_OPTIONS]}
+            options={[{ id: 'todas', label: 'Todas' }, ...SUBJECTS.map((s) => ({ id: s.id, label: s.name }))]}
             value={subject}
             onChange={setSubject}
           />
@@ -119,25 +156,40 @@ export default function Asesores() {
         ) : (
           <div className="panel py-16 text-center">
             <Inbox className="w-8 h-8 mx-auto text-muted-foreground" />
-            <p className="mt-3 text-sm text-muted-foreground">Aún no hay asesores en esta materia.</p>
+            <p className="mt-3 text-sm text-muted-foreground">Aún no hay asesores que hayan registrado esta materia.</p>
           </div>
         )}
       </section>
 
-      {!isPremium(user) && <AdBanner variant="foot" />}
+      {user?.is_tutor && <MyTutorPanel />}
 
       {bookings.length > 0 && (
         <section className="space-y-4">
           <h2 className="text-2xl font-bold">Mis asesorías</h2>
+          {actionError && <p className="text-sm text-destructive">{actionError}</p>}
           <div className="space-y-2">
             {bookings.map((b) => (
               <div key={b.id} className="panel p-4 flex flex-wrap items-center justify-between gap-3 text-sm">
                 <div>
-                  <div className="font-semibold">{b.tutor_name} · {b.subject}</div>
+                  <div className="font-semibold">{b.tutor_name} · {SUBJECTS.find((s) => s.id === b.subject)?.name || b.subject}</div>
                   <div className="text-xs text-muted-foreground font-mono">
-                    {b.date} · {b.hours} h · ${Number(b.total_amount).toFixed(2)} MXN
+                    {b.scheduled_at
+                      ? new Date(b.scheduled_at).toLocaleString('es-MX', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'America/Monterrey' })
+                      : b.date} · {b.hours} h · ${Number(b.total_amount).toFixed(2)} MXN
+                    {b.status === 'completed' && ' · El asesor la marcó como impartida; si no fue así, avísanos antes de 24 h.'}
                   </div>
                 </div>
+                <div className="flex items-center gap-2">
+                {b.status === 'confirmed' && b.stripe_payment_intent_id && Date.parse(b.scheduled_at) > Date.now() && (
+                  <Button size="sm" variant="ghost" onClick={() => act(b, 'cancel')}>Cancelar</Button>
+                )}
+                {b.status === 'completed' && (
+                  <Button size="sm" onClick={() => act(b, 'confirm')}>Sí, se impartió</Button>
+                )}
+                {/* Plazo de 24 h; el servidor decide si todavía aplica. */}
+                {['confirmed', 'completed'].includes(b.status) && b.stripe_payment_intent_id && Date.parse(b.scheduled_at) <= Date.now() && (
+                  <Button size="sm" variant="ghost" onClick={() => act(b, 'no-show')}>No se presentó</Button>
+                )}
                 <Badge
                   variant="outline"
                   className={
@@ -150,14 +202,22 @@ export default function Asesores() {
                 >
                   {STATUS_LABEL[b.status] || b.status}
                 </Badge>
+                </div>
               </div>
             ))}
           </div>
         </section>
       )}
 
-      <BookingDialog tutor={bookingTutor} open={!!bookingTutor} onClose={() => setBookingTutor(null)} />
-      <ApplyTutorDialog open={applyOpen} onClose={() => setApplyOpen(false)} onCreated={() => setSubject('todas')} />
+      <BookingDialog
+        tutor={bookingTutor}
+        open={!!bookingTutor}
+        onClose={() => setBookingTutor(null)}
+        subjectId={SUBJECTS.some((s) => s.id === subject) ? subject : undefined}
+        conversationId={conversationId}
+        onRequested={(booking) => setBookings((list) => [booking, ...list])}
+      />
+      <ApplyTutorDialog open={applyOpen} onClose={() => setApplyOpen(false)} onCreated={() => { setSubject('todas'); checkUserAuth(); }} />
     </div>
   );
 }

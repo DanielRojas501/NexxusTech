@@ -1,5 +1,5 @@
 import { Link } from 'react-router-dom';
-import { ArrowLeft } from 'lucide-react';
+import { ArrowLeft, Camera } from 'lucide-react';
 import { ICONS } from '@/lib/icons';
 import { AREA_STYLES } from '@/data/areas';
 
@@ -9,7 +9,12 @@ export default function SubjectHeader({ subject }) {
   const exercises = subject.modules.reduce((n, m) => n + m.exercises.length, 0);
   return (
     <div className="space-y-6">
-      <Link to="/" className="inline-flex items-center gap-1.5 text-sm text-muted-foreground hover:text-foreground"><ArrowLeft className="w-4 h-4" /> Materias</Link>
+      <div className="flex items-center justify-between gap-3">
+        <Link to="/" className="inline-flex items-center gap-1.5 text-sm text-muted-foreground hover:text-foreground"><ArrowLeft className="w-4 h-4" /> Materias</Link>
+        <Link to={`/tutor?subject=${subject.id}`} className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-3 py-2 text-sm font-medium text-primary-foreground hover:brightness-110">
+          <Camera className="w-4 h-4" /> Me atoré
+        </Link>
+      </div>
       <div className="relative panel p-6 sm:p-8 overflow-hidden">
         <div className={`absolute -top-24 -right-24 w-72 h-72 rounded-full bg-gradient-to-br ${st.glow} to-transparent blur-3xl`} />
         <div className="relative flex flex-col sm:flex-row sm:items-center gap-5">
