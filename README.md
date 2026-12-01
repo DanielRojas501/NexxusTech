@@ -1,4 +1,4 @@
-# ApoyandoTec
+# Nexxus Tech
 
 **Pasa el parcial de esta semana.** Plataforma de estudio para estudiantes del Instituto Tecnológico de Saltillo (ITS): ejercicios con pista, simulacros por materia y simuladores interactivos de Física General / Dinámica, Química General y Ecuaciones Diferenciales.
 

@@ -1,7 +1,7 @@
 import { useEffect } from 'react';
 import { track } from '@/lib/track';
 import { Link } from 'react-router-dom';
-import { ArrowRight, Bot, Camera, Footprints, Sparkles, Timer, Activity, UserRound } from 'lucide-react';
+import { ArrowRight, Bot, Camera, Footprints, Timer, Activity, UserRound } from 'lucide-react';
 import { SUBJECTS } from '@/data/subjects';
 import { startGuestSession } from '@/lib/guestStore';
 import PublicFooter from '@/components/PublicFooter';
@@ -30,12 +30,7 @@ export default function Landing() {
   return (
     <div className="min-h-screen bg-background grid-bg flex flex-col">
       <header className="max-w-6xl w-full mx-auto px-5 h-16 flex items-center justify-between">
-        <span className="flex items-center gap-2.5 font-heading font-bold text-lg tracking-tight">
-          <span className="w-8 h-8 rounded-lg bg-gradient-to-br from-guinda-900 to-dorado-500 grid place-items-center">
-            <Sparkles className="w-4 h-4 text-dorado-200" />
-          </span>
-          ApoyandoTec
-        </span>
+        <BrandLogo />
         <nav className="flex items-center gap-2 text-sm">
           <Link to="/login" className="px-3 py-2 rounded-lg text-muted-foreground hover:text-foreground">Entrar</Link>
           <Link to="/register" className="px-3 py-2 rounded-lg bg-primary text-primary-foreground font-medium hover:brightness-110">Crear cuenta</Link>

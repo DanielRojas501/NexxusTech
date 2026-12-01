@@ -10,7 +10,7 @@ export default function LegalPage({ title, children }) {
     <div className="min-h-screen bg-background">
       <main className="max-w-3xl mx-auto px-5 py-10 sm:py-14">
         <Link to="/" className="inline-flex items-center gap-1.5 text-sm text-muted-foreground hover:text-foreground">
-          <ArrowLeft className="w-4 h-4" /> ApoyandoTec
+          <ArrowLeft className="w-4 h-4" /> Nexxus Tech
         </Link>
         <h1 className="mt-6 text-3xl sm:text-4xl font-bold">{title}</h1>
         <p className="mt-2 text-sm text-muted-foreground">Versión {TERMS_VERSION}</p>

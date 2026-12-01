@@ -64,17 +64,32 @@ module.exports = {
   				border: 'hsl(var(--sidebar-border))',
   				ring: 'hsl(var(--sidebar-ring))'
   			},
-  			/* ---- Identidad ITS (Instituto Tecnológico de Saltillo) ---- */
-  			/* Guinda: primario #6D0C2E (800), hover #7A1230 (700) */
+  			/* ---- Marca: guinda = tono profundo, dorado = acento. Valores por tema en index.css ---- */
   			guinda: {
-  				50: '#FBF1F4', 100: '#F6E1E7', 200: '#EDC2CF', 300: '#DE95AA',
-  				400: '#C65E7D', 500: '#A8325A', 600: '#8C1C42', 700: '#7A1230',
-  				800: '#6D0C2E', 900: '#560A24', 950: '#33040F'
+  				50: 'rgb(var(--guinda-50) / <alpha-value>)',
+  				100: 'rgb(var(--guinda-100) / <alpha-value>)',
+  				200: 'rgb(var(--guinda-200) / <alpha-value>)',
+  				300: 'rgb(var(--guinda-300) / <alpha-value>)',
+  				400: 'rgb(var(--guinda-400) / <alpha-value>)',
+  				500: 'rgb(var(--guinda-500) / <alpha-value>)',
+  				600: 'rgb(var(--guinda-600) / <alpha-value>)',
+  				700: 'rgb(var(--guinda-700) / <alpha-value>)',
+  				800: 'rgb(var(--guinda-800) / <alpha-value>)',
+  				900: 'rgb(var(--guinda-900) / <alpha-value>)',
+  				950: 'rgb(var(--guinda-950) / <alpha-value>)'
   			},
   			dorado: {
-  				50: '#FAF5EA', 100: '#F2E8CF', 200: '#E5D2A8', 300: '#D8B775',
-  				400: '#CDAE6B', 500: '#C5A059', 600: '#A8894B', 700: '#987836',
-  				800: '#775D2A', 900: '#5A451F', 950: '#3C2D14'
+  				50: 'rgb(var(--dorado-50) / <alpha-value>)',
+  				100: 'rgb(var(--dorado-100) / <alpha-value>)',
+  				200: 'rgb(var(--dorado-200) / <alpha-value>)',
+  				300: 'rgb(var(--dorado-300) / <alpha-value>)',
+  				400: 'rgb(var(--dorado-400) / <alpha-value>)',
+  				500: 'rgb(var(--dorado-500) / <alpha-value>)',
+  				600: 'rgb(var(--dorado-600) / <alpha-value>)',
+  				700: 'rgb(var(--dorado-700) / <alpha-value>)',
+  				800: 'rgb(var(--dorado-800) / <alpha-value>)',
+  				900: 'rgb(var(--dorado-900) / <alpha-value>)',
+  				950: 'rgb(var(--dorado-950) / <alpha-value>)'
   			},
   			verde: {
   				100: '#DEECE0', 200: '#B2D4BA', 300: '#9CC2A4', 400: '#6FA37C',

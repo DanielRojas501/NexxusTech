@@ -14,7 +14,7 @@ export default function ModuleLesson({ module, index, subjectId, subjectName, re
     doc.setFontSize(15); doc.setTextColor(17, 24, 39);
     doc.text(module.title, 14, y);
     doc.setFontSize(10); doc.setTextColor(110);
-    doc.text(`ApoyandoTec · ${subjectName}`, 14, y + 6);
+    doc.text(`Nexxus Tech · ${subjectName}`, 14, y + 6);
     y += 16;
     const block = (label, text) => {
       doc.setFontSize(10); doc.setTextColor(6, 182, 212);
@@ -29,7 +29,7 @@ export default function ModuleLesson({ module, index, subjectId, subjectName, re
     block('FORMULA CLAVE', module.formula);
     block('EJEMPLO RESUELTO', `${module.example.statement} Pasos: ${module.example.steps.join(' / ')}. Resultado: ${module.example.result}`);
     module.exercises.forEach((ex, i) => block(`EJERCICIO ${i + 1}`, ex.q));
-    doc.save(`ApoyandoTec - ${module.title}.pdf`);
+    doc.save(`Nexxus Tech - ${module.title}.pdf`);
   };
 
   return (

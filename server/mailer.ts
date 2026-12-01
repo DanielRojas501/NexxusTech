@@ -59,7 +59,7 @@ export function sendPasswordResetEmail(to: string, resetUrl: string): Promise<vo
     kind: 'reset',
     to,
     link: resetUrl,
-    subject: 'Restablece tu contraseña de ApoyandoTec',
+    subject: 'Restablece tu contraseña de Nexxus Tech',
     text: `Recibimos una solicitud para restablecer tu contraseña.\n\nAbre este enlace (vence en 30 minutos):\n${resetUrl}\n\nSi no fuiste tú, ignora este mensaje.`,
     html: `<p>Recibimos una solicitud para restablecer tu contraseña.</p><p><a href="${safeUrl}">Restablecer contraseña</a> (vence en 30 minutos).</p><p>Si no fuiste tú, ignora este mensaje.</p>`,
   });
@@ -71,7 +71,7 @@ export function sendVerificationEmail(to: string, verifyUrl: string): Promise<vo
     kind: 'verify',
     to,
     link: verifyUrl,
-    subject: 'Confirma tu correo de ApoyandoTec',
+    subject: 'Confirma tu correo de Nexxus Tech',
     text: `Confirma tu correo para usar Profe Bot.\n\nAbre este enlace (vence en 24 horas):\n${verifyUrl}\n\nSi no creaste una cuenta, ignora este mensaje.`,
     html: `<p>Confirma tu correo para usar Profe Bot.</p><p><a href="${safeUrl}">Confirmar mi correo</a> (vence en 24 horas).</p><p>Si no creaste una cuenta, ignora este mensaje.</p>`,
   });
@@ -88,7 +88,7 @@ export function sendTutorRequestEmail(
     kind: 'tutor_request',
     to,
     link: request.link,
-    subject: 'Tienes una solicitud de asesoría en ApoyandoTec',
+    subject: 'Tienes una solicitud de asesoría en Nexxus Tech',
     text: `Un alumno te pidió una asesoría de ${request.subject || 'una materia'} para el ${request.date} (${request.hours} h).
 
 Escríbele para ponerse de acuerdo: ${request.studentEmail}

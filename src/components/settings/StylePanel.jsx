@@ -31,7 +31,7 @@ export default function StylePanel({ open, onClose }) {
 
         <div className="p-5 space-y-6">
           <section>
-            <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground mb-3">Tema institucional · ITS</p>
+            <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground mb-3">Tema</p>
             <div className="grid gap-2.5">
               {PRESETS.map((preset) => {
                 const active = prefs.preset === preset.id;
@@ -84,7 +84,7 @@ export default function StylePanel({ open, onClose }) {
                 <span className="text-sm font-medium flex items-center gap-1.5">
                   <Moon className="w-3.5 h-3.5 text-dorado-300" /> Modo oscuro automático
                 </span>
-                <p className="text-xs text-muted-foreground mt-0.5">Activa el tema nocturno de 20:00 a 07:00 (hora local).</p>
+                <p className="text-xs text-muted-foreground mt-0.5">En el tema Original, pasa a la versión nocturna de 20:00 a 07:00 (hora local).</p>
               </div>
               <Switch checked={prefs.autoDark} onCheckedChange={(v) => update({ autoDark: v })} />
             </div>

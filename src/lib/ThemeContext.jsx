@@ -1,23 +1,27 @@
 import { createContext, useContext, useEffect, useState } from 'react';
 
 /**
- * Sistema de identidad visual de ApoyandoTec (proyecto independiente, sin relación oficial con el TecNM).
- * Presets: clasico (claro), nocturno (oscuro), premium (oscuro dorado).
+ * Sistema de identidad visual de Nexxus Tech (proyecto independiente, sin relación oficial con el TecNM).
+ * Presets: nexxus (oscuro azul, normal), premium (oscuro dorado), original (guindo claro; nocturno con autoDark).
  * Ajustes manuales: contraste, modo oscuro automático (20:00–07:00) y
  * color de los vectores en las simulaciones 3D.
  */
 
 const KEY = 'vertice-its-prefs';
 
-export const DEFAULT_PREFS = { preset: 'nocturno', contrast: 100, autoDark: false, vectorColor: 'dorado' };
+export const DEFAULT_PREFS = { preset: 'nexxus', contrast: 100, autoDark: false, vectorColor: 'azul' };
+
+// Ids de versiones anteriores guardados en localStorage
+const LEGACY_PRESETS = { clasico: 'original', nocturno: 'nexxus' };
 
 export const PRESETS = [
-  { id: 'clasico', label: 'Clásico claro', desc: 'Guindo dominante + blanco + detalles dorados', swatch: ['#6D0C2E', '#FFFFFF', '#C5A059'] },
-  { id: 'nocturno', label: 'Ingeniería Nocturna', desc: 'Negro-guindo + acentos dorados', swatch: ['#0D0B0E', '#C5A059', '#7A1230'] },
+  { id: 'nexxus', label: 'Normal · Nexxus', desc: 'Negro + azul eléctrico + plata', swatch: ['#05070D', '#1E9BFF', '#C7D2DE'] },
   { id: 'premium', label: 'Dorado Premium', desc: 'El dorado toma el rol principal', swatch: ['#14110A', '#D8B775', '#987836'] },
+  { id: 'original', label: 'Original Tec', desc: 'Guindo dominante + blanco + detalles dorados', swatch: ['#6D0C2E', '#FFFFFF', '#C5A059'] },
 ];
 
 export const VECTOR_COLORS = [
+  { id: 'azul', label: 'Azul Nexxus', hex: '#1E9BFF' },
   { id: 'dorado', label: 'Dorado', hex: '#C5A059' },
   { id: 'guindo', label: 'Guindo', hex: '#7A1230' },
   { id: 'blanco', label: 'Blanco', hex: '#F8FAFC' },
@@ -27,7 +31,9 @@ export const VECTOR_COLORS = [
 
 function readPrefs() {
   try {
-    return { ...DEFAULT_PREFS, ...(JSON.parse(localStorage.getItem(KEY) || '{}') || {}) };
+    const prefs = { ...DEFAULT_PREFS, ...(JSON.parse(localStorage.getItem(KEY) || '{}') || {}) };
+    prefs.preset = LEGACY_PRESETS[prefs.preset] || prefs.preset;
+    return PRESETS.some((p) => p.id === prefs.preset) ? prefs : { ...prefs, preset: DEFAULT_PREFS.preset };
   } catch {
     return { ...DEFAULT_PREFS };
   }
@@ -59,12 +65,14 @@ const isNight = () => {
   const h = new Date().getHours();
   return h >= 20 || h < 7;
 };
+const isDarkPreset = (prefs) => prefs.preset !== 'original' || (prefs.autoDark && isNight());
 
-/** Aplica el tema sobre <html>: clases dark/theme-premium, contraste y vector 3D. */
+/** Aplica el tema sobre <html>: clases dark/theme-nexxus/theme-premium, contraste y vector 3D. */
 export function applyTheme(prefs) {
   const root = document.documentElement;
-  const dark = prefs.preset !== 'clasico' || (prefs.autoDark && isNight());
+  const dark = isDarkPreset(prefs);
   root.classList.toggle('dark', dark);
+  root.classList.toggle('theme-nexxus', prefs.preset === 'nexxus');
   root.classList.toggle('theme-premium', prefs.preset === 'premium');
   const vector = VECTOR_COLORS.find((v) => v.id === prefs.vectorColor) || VECTOR_COLORS[0];
   root.style.setProperty('--sim-vector', vector.hex);
@@ -108,7 +116,7 @@ export function ThemeProvider({ children }) {
   const vectorHex = (VECTOR_COLORS.find((v) => v.id === prefs.vectorColor) || VECTOR_COLORS[0]).hex;
 
   return (
-    <ThemeCtx.Provider value={{ prefs, update, vectorHex, isDark: prefs.preset !== 'clasico' || (prefs.autoDark && isNight()) }}>
+    <ThemeCtx.Provider value={{ prefs, update, vectorHex, isDark: isDarkPreset(prefs) }}>
       {children}
     </ThemeCtx.Provider>
   );

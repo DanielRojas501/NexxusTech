@@ -9,6 +9,7 @@ import FeedbackFAB from '@/components/feedback/FeedbackFAB';
 import StylePanel from '@/components/settings/StylePanel';
 import CheckoutSuccess from '@/components/monetization/CheckoutSuccess';
 import PublicFooter from '@/components/PublicFooter';
+import BrandLogo from '@/components/BrandLogo';
 
 const LINKS = [
   { to: '/', label: 'Materias', icon: LayoutGrid, end: true },
@@ -34,11 +35,8 @@ export default function AppLayout() {
     <div className="min-h-screen bg-background grid-bg">
       <header className="sticky top-0 z-40 bg-guinda-800 text-guinda-50 border-b-2 border-dorado-500 dark:bg-background/85 dark:text-foreground dark:border-dorado-700/40 backdrop-blur-xl">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-3">
-          <Link to="/" className="flex items-center gap-2.5 group shrink-0">
-            <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-guinda-900 to-dorado-500 grid place-items-center shadow-lg shadow-dorado-500/25 transition-transform group-hover:rotate-12">
-              <Sparkles className="w-4 h-4 text-dorado-200" />
-            </div>
-            <span className="font-heading font-bold text-lg tracking-tight">ApoyandoTec</span>
+          <Link to="/" className="shrink-0">
+            <BrandLogo compact />
           </Link>
           <div className="flex-1 min-w-0 sm:mx-2 max-w-md">
             <GlobalSearch />
@@ -50,6 +48,8 @@ export default function AppLayout() {
                   key={l.to}
                   to={l.to}
                   end={l.end}
+                  title={l.label}
+                  aria-label={l.label}
                   className={({ isActive }) =>
                     `flex items-center gap-2 px-3 py-2 rounded-lg text-sm font-medium transition-all ${
                       isActive
@@ -59,13 +59,13 @@ export default function AppLayout() {
                   }
                 >
                   <l.icon className="w-4 h-4" />
-                  <span className="hidden sm:inline">{l.label}</span>
+                  <span className="hidden xl:inline">{l.label}</span>
                 </NavLink>
               ))}
             </nav>
             {user && (
               <div className="flex items-center gap-1.5 text-xs font-mono">
-                <span className="hidden sm:inline-flex items-center rounded-full bg-white/10 px-2.5 py-1 dark:bg-secondary">LV {user.level || 1}</span>
+                <span className="hidden xl:inline-flex whitespace-nowrap items-center rounded-full bg-white/10 px-2.5 py-1 dark:bg-secondary">LV {user.level || 1}</span>
                 <span className="inline-flex items-center gap-1 rounded-full bg-white/10 px-2.5 py-1 text-dorado-200 dark:bg-secondary dark:text-dorado-300"><Zap className="w-3 h-3" />{user.xp_points || 0}</span>
                 <StreakButton user={user} />
               </div>

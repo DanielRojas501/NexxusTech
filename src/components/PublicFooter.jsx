@@ -10,7 +10,7 @@ export default function PublicFooter() {
         <Link to="/reembolsos" className="hover:text-foreground underline-offset-2 hover:underline">Cancelación y reembolsos</Link>
       </nav>
       <p>
-        ApoyandoTec es un proyecto estudiantil independiente. No es un sitio oficial ni tiene relación con el
+        Nexxus Tech es un proyecto estudiantil independiente. No es un sitio oficial ni tiene relación con el
         Tecnológico Nacional de México ni con el Instituto Tecnológico de Saltillo.
       </p>
     </footer>

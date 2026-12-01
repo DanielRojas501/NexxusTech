@@ -10,10 +10,10 @@ export default function Privacidad() {
       <h2>1. Responsable</h2>
       <p>
         [NOMBRE COMPLETO O RAZÓN SOCIAL DEL RESPONSABLE], con domicilio en [DOMICILIO], es responsable del uso y
-        protección de tus datos personales en ApoyandoTec. Contacto para privacidad: [CORREO DE CONTACTO].
+        protección de tus datos personales en Nexxus Tech. Contacto para privacidad: [CORREO DE CONTACTO].
       </p>
       <p>
-        ApoyandoTec es un proyecto estudiantil independiente. No es un sitio oficial del Tecnológico Nacional de México
+        Nexxus Tech es un proyecto estudiantil independiente. No es un sitio oficial del Tecnológico Nacional de México
         ni del Instituto Tecnológico de Saltillo, y no recibe ni comparte datos con esas instituciones.
       </p>
 

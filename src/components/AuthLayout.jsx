@@ -1,5 +1,5 @@
 import React from "react";
-import { Sparkles } from "lucide-react";
+import BrandLogo from "@/components/BrandLogo";
 import { SUBJECTS } from "@/data/subjects";
 
 // Engrane recto de 18 dientes, como en una lámina de Dibujo Técnico.
@@ -63,17 +63,6 @@ function GearDrawing() {
   );
 }
 
-function Logo({ className = "" }) {
-  return (
-    <div className={`flex items-center gap-2.5 ${className}`}>
-      <div className="w-9 h-9 rounded-lg bg-gradient-to-br from-guinda-900 to-dorado-500 grid place-items-center ring-1 ring-dorado-500/40">
-        <Sparkles className="w-4 h-4 text-dorado-200" aria-hidden="true" />
-      </div>
-      <span className="font-heading font-bold text-lg tracking-tight">ApoyandoTec</span>
-    </div>
-  );
-}
-
 // Cajetín (cuadro de referencia) de la lámina: datos reales, no decoración.
 function TitleBlock({ sheet }) {
   const today = new Date().toLocaleDateString("es-MX", { day: "2-digit", month: "2-digit", year: "numeric" });
@@ -81,7 +70,7 @@ function TitleBlock({ sheet }) {
   const label = "block font-mono text-[10px] text-dorado-300/80";
   return (
     <div className="grid grid-cols-4 border border-dorado-500/35 text-sm text-guinda-50">
-      <div className={`${cell} col-span-2 border-r border-b`}><span className={label}>Proyecto</span>ApoyandoTec</div>
+      <div className={`${cell} col-span-2 border-r border-b`}><span className={label}>Proyecto</span>Nexxus Tech</div>
       <div className={`${cell} col-span-2 border-b`}><span className={label}>Hoja</span>{sheet}</div>
       <div className={`${cell} col-span-2 border-r`}><span className={label}>Para</span>Estudiantes del Tec de Saltillo</div>
       <div className={`${cell} border-r`}><span className={label}>Materias</span>{SUBJECTS.length}</div>
@@ -97,11 +86,11 @@ export default function AuthLayout({ title, subtitle, footer, children }) {
         className="relative hidden lg:flex lg:sticky lg:top-0 lg:h-screen flex-col gap-6 overflow-hidden bg-guinda-900 text-guinda-50 p-10 xl:p-14"
         style={{
           backgroundImage:
-            "linear-gradient(rgba(197,160,89,.07) 1px, transparent 1px), linear-gradient(90deg, rgba(197,160,89,.07) 1px, transparent 1px)",
+            "linear-gradient(rgb(var(--dorado-500) / .07) 1px, transparent 1px), linear-gradient(90deg, rgb(var(--dorado-500) / .07) 1px, transparent 1px)",
           backgroundSize: "24px 24px",
         }}
       >
-        <Logo />
+        <BrandLogo />
         {/* El dibujo cede espacio: en pantallas bajas se encoge y el cajetín siempre queda visible. */}
         <div className="flex-1 min-h-0 flex items-center justify-center">
           <GearDrawing />
@@ -124,7 +113,7 @@ export default function AuthLayout({ title, subtitle, footer, children }) {
 
       <main className="min-h-screen flex flex-col px-5 py-8 sm:px-10 lg:px-16 lg:py-12">
         <div className="lg:hidden">
-          <Logo />
+          <BrandLogo />
           <p className="mt-1 text-sm text-muted-foreground">Para estudiantes del Tec de Saltillo</p>
         </div>
         <div className="flex-1 flex items-center py-10">

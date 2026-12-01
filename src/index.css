@@ -64,6 +64,30 @@
     --its-pink-400: 109 12 46;
     --its-blue-300: 65 84 104;   --its-blue-400: 78 101 128;
     --sim-vector: #C5A059;
+
+    /* ---- Escalas de marca (Original Tec): guinda + dorado ---- */
+    --guinda-50: 251 241 244;
+    --guinda-100: 246 225 231;
+    --guinda-200: 237 194 207;
+    --guinda-300: 222 149 170;
+    --guinda-400: 198 94 125;
+    --guinda-500: 168 50 90;
+    --guinda-600: 140 28 66;
+    --guinda-700: 122 18 48;
+    --guinda-800: 109 12 46;
+    --guinda-900: 86 10 36;
+    --guinda-950: 51 4 15;
+    --dorado-50: 250 245 234;
+    --dorado-100: 242 232 207;
+    --dorado-200: 229 210 168;
+    --dorado-300: 216 183 117;
+    --dorado-400: 205 174 107;
+    --dorado-500: 197 160 89;
+    --dorado-600: 168 137 75;
+    --dorado-700: 152 120 54;
+    --dorado-800: 119 93 42;
+    --dorado-900: 90 69 31;
+    --dorado-950: 60 45 20;
   }
 
   .dark {
@@ -121,6 +145,65 @@
     --its-blue-300: 163 181 201; --its-blue-400: 124 147 172;
   }
 
+  /* ---- Preset 1 · Nexxus (oscuro azul eléctrico del logo). Se aplica junto con .dark ---- */
+  .theme-nexxus {
+    --background: 225 44% 4%;             /* #05070D negro azulado */
+    --card: 220 49% 8%;                   /* #0B1220 */
+    --popover: 220 49% 9%;
+    --primary: 206 100% 56%;              /* #1E9BFF azul eléctrico */
+    --primary-foreground: 213 77% 7%;     /* #04101F sobre azul (6.5:1) */
+    --secondary: 219 43% 12%;             /* #111A2B */
+    --secondary-foreground: 210 40% 98%;
+    --muted: 219 43% 12%;
+    --muted-foreground: 214 25% 77%;
+    --accent: 199 100% 60%;               /* #33BBFF cian */
+    --accent-foreground: 213 77% 7%;
+    --border: 218 35% 18%;
+    --input: 218 35% 18%;
+    --ring: 206 100% 56%;
+    --chart-1: 206 100% 56%;
+    --chart-2: 190 90% 55%;
+    --chart-3: 215 16% 72%;               /* plata */
+    --chart-4: 230 80% 70%;
+    --chart-5: 148 25% 55%;
+    --sidebar-background: 225 44% 4%;
+    --sidebar-foreground: 210 40% 98%;
+    --sidebar-primary: 206 100% 56%;
+    --sidebar-primary-foreground: 213 77% 7%;
+    --sidebar-accent: 219 43% 12%;
+    --sidebar-accent-foreground: 210 40% 98%;
+    --sidebar-border: 218 35% 18%;
+    --sidebar-ring: 206 100% 56%;
+
+    --its-cyan-100: 10 40 80;    --its-cyan-200: 160 222 255;
+    --its-cyan-300: 102 198 255; --its-cyan-400: 58 176 255; --its-cyan-500: 30 155 255;
+    --its-sky-300: 102 198 255;  --its-sky-400: 58 176 255;
+    --its-blue-300: 134 187 255; --its-blue-400: 79 151 245;
+
+    --guinda-50: 238 245 255;
+    --guinda-100: 220 235 255;
+    --guinda-200: 185 215 255;
+    --guinda-300: 134 187 255;
+    --guinda-400: 79 151 245;
+    --guinda-500: 42 111 214;
+    --guinda-600: 28 84 174;
+    --guinda-700: 21 65 138;
+    --guinda-800: 16 49 107;
+    --guinda-900: 10 31 71;
+    --guinda-950: 5 14 36;
+    --dorado-50: 234 247 255;
+    --dorado-100: 205 238 255;
+    --dorado-200: 160 222 255;
+    --dorado-300: 102 198 255;
+    --dorado-400: 58 176 255;
+    --dorado-500: 30 155 255;
+    --dorado-600: 21 128 224;
+    --dorado-700: 16 102 184;
+    --dorado-800: 13 79 142;
+    --dorado-900: 11 60 106;
+    --dorado-950: 7 37 67;
+  }
+
   /* ---- Preset 3 · Dorado Premium (oscuro con dorado dominante) ---- */
   .theme-premium {
     --background: 42 33% 6%;              /* #14110A negro-dorado */
@@ -170,8 +253,8 @@
 @layer utilities {
   .grid-bg {
     background-image:
-      radial-gradient(circle at 15% 0%, rgba(109, 12, 46, 0.06), transparent 40%),
-      radial-gradient(circle at 85% 10%, rgba(197, 160, 89, 0.07), transparent 40%),
+      radial-gradient(circle at 15% 0%, rgb(var(--guinda-800) / 0.06), transparent 40%),
+      radial-gradient(circle at 85% 10%, rgb(var(--dorado-500) / 0.07), transparent 40%),
       radial-gradient(rgba(148, 163, 184, 0.07) 1px, transparent 1px);
     background-size: 100% 100%, 100% 100%, 22px 22px;
   }

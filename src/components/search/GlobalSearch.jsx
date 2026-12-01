@@ -25,8 +25,8 @@ export default function GlobalSearch() {
       <DialogTrigger asChild>
         <button className="w-full flex items-center gap-2 rounded-lg border border-border/60 bg-secondary/50 px-3 py-2 text-sm text-muted-foreground hover:border-primary/50 hover:text-foreground transition-colors">
           <Search className="w-4 h-4 shrink-0" />
-          <span className="hidden md:inline truncate">Buscar temas, fórmulas, simulaciones…</span>
-          <kbd className="hidden md:inline-flex ml-auto rounded bg-slate-950/60 border border-border px-1.5 font-mono text-[10px]">Ctrl K</kbd>
+          <span className="hidden lg:inline truncate">Buscar temas, fórmulas, simulaciones…</span>
+          <kbd className="hidden 2xl:inline-flex whitespace-nowrap ml-auto rounded bg-slate-950/60 border border-border px-1.5 font-mono text-[10px]">Ctrl K</kbd>
         </button>
       </DialogTrigger>
       <DialogContent className="bg-popover border-border max-w-xl p-0 overflow-hidden">

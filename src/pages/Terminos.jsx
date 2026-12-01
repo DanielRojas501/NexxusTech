@@ -5,9 +5,9 @@ import LegalPage from '@/components/LegalPage';
 export default function Terminos() {
   return (
     <LegalPage title="Términos y condiciones">
-      <h2>1. Qué es ApoyandoTec</h2>
+      <h2>1. Qué es Nexxus Tech</h2>
       <p>
-        ApoyandoTec es una plataforma de estudio para materias de ingeniería: ejercicios con pista, simulacros,
+        Nexxus Tech es una plataforma de estudio para materias de ingeniería: ejercicios con pista, simulacros,
         simuladores, un tutor de inteligencia artificial (Profe Bot) y un directorio de asesores. La opera
         [NOMBRE COMPLETO O RAZÓN SOCIAL DEL RESPONSABLE].
       </p>
@@ -43,8 +43,8 @@ export default function Terminos() {
 
       <h2>5. Asesorías</h2>
       <p>
-        Los asesores son personas independientes, no empleados de ApoyandoTec. Mientras el pago en línea no esté disponible,
-        enviar una solicitud comparte tu correo con el asesor y ustedes acuerdan la sesión y el pago directamente; ApoyandoTec
+        Los asesores son personas independientes, no empleados de Nexxus Tech. Mientras el pago en línea no esté disponible,
+        enviar una solicitud comparte tu correo con el asesor y ustedes acuerdan la sesión y el pago directamente; Nexxus Tech
         no interviene en ese acuerdo. Cuando pagas en línea, el pago queda protegido por la plataforma y se rige por
         la <Link to="/reembolsos" className="underline">política de cancelación y reembolso</Link>.
       </p>
@@ -59,7 +59,7 @@ export default function Terminos() {
 
       <h2>7. Propiedad intelectual</h2>
       <p>
-        El contenido, los simuladores y el diseño de ApoyandoTec son de sus autores. Puedes usarlos para estudiar, pero no
+        El contenido, los simuladores y el diseño de Nexxus Tech son de sus autores. Puedes usarlos para estudiar, pero no
         copiarlos ni revenderlos. Lo que tú publicas sigue siendo tuyo; nos das permiso de mostrarlo dentro de la plataforma.
       </p>
 
