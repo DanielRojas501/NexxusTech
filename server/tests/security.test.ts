@@ -182,7 +182,7 @@ describe('3. Validación del JWT', () => {
   it('rechaza tokens forjados con el antiguo secreto estático', async () => {
     const { id } = await register();
     const now = Math.floor(Date.now() / 1000);
-    const claims = { sub: id, iat: now, exp: now + 3600, iss: 'apoyandotec', aud: 'apoyandotec-web', pwv: 0 };
+    const claims = { sub: id, iat: now, exp: now + 3600, iss: 'nexxus-tech', aud: 'nexxus-tech-web', pwv: 0 };
     const forged = forgeToken('local-development-secret-change-before-deployment', claims);
     assert.equal((await call('GET', '/api/auth/me', { token: forged })).status, 401);
   });
@@ -190,7 +190,7 @@ describe('3. Validación del JWT', () => {
   it('rechaza alg=none, claims faltantes, expirados y firmas alteradas', async () => {
     const { id, token } = await register();
     const now = Math.floor(Date.now() / 1000);
-    const good = { sub: id, iat: now, exp: now + 3600, iss: 'apoyandotec', aud: 'apoyandotec-web', pwv: 0 };
+    const good = { sub: id, iat: now, exp: now + 3600, iss: 'nexxus-tech', aud: 'nexxus-tech-web', pwv: 0 };
     const cases: Record<string, string> = {
       'alg none': `${b64({ alg: 'none', typ: 'JWT' })}.${b64(good)}.`,
       'alg HS512 declarado': forgeToken(JWT_SECRET, good, { alg: 'HS512', typ: 'JWT' }),
@@ -200,6 +200,7 @@ describe('3. Validación del JWT', () => {
       'audiencia ajena': forgeToken(JWT_SECRET, { ...good, aud: 'otra-app' }),
       // Fase 1: la marca única cambió iss/aud; las sesiones con el nombre anterior se cierran.
       'emisor anterior (nexxustech)': forgeToken(JWT_SECRET, { ...good, iss: 'nexxustech', aud: 'nexxustech-web' }),
+      'emisor anterior (apoyandotec)': forgeToken(JWT_SECRET, { ...good, iss: 'apoyandotec', aud: 'apoyandotec-web' }),
       'payload alterado': `${token.split('.')[0]}.${b64({ ...good, sub: 'otro-usuario' })}.${token.split('.')[2]}`,
     };
     for (const [name, candidate] of Object.entries(cases)) {
@@ -537,7 +538,7 @@ describe('Fase 6: sesiones, CSP y fotos (M-4, B-7, B-8)', () => {
     const { token, id } = await register('sess');
     const [user] = await db.query('SELECT token_version FROM users WHERE id = $1', [id]);
     const now = Math.floor(Date.now() / 1000);
-    const old = forgeToken(JWT_SECRET, { sub: id, iat: now - 25 * 3600, exp: now - 3600, iss: 'apoyandotec', aud: 'apoyandotec-web', pwv: user.token_version });
+    const old = forgeToken(JWT_SECRET, { sub: id, iat: now - 25 * 3600, exp: now - 3600, iss: 'nexxus-tech', aud: 'nexxus-tech-web', pwv: user.token_version });
     assert.equal((await call('GET', '/api/auth/me', { token: old })).status, 401);
 
     const refreshed = await call('POST', '/api/auth/refresh', { token, body: {} });

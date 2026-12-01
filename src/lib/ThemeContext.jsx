@@ -7,7 +7,7 @@ import { createContext, useContext, useEffect, useState } from 'react';
  * color de los vectores en las simulaciones 3D.
  */
 
-const KEY = 'vertice-its-prefs';
+const KEY = 'nexxus_tech_prefs';
 
 export const DEFAULT_PREFS = { preset: 'nexxus', contrast: 100, autoDark: false, vectorColor: 'azul' };
 

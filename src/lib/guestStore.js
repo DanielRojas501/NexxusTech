@@ -1,8 +1,8 @@
 import { emptyStreak, localDay, recordActivity, shiftDays } from './streakRules';
 
-const PROFILE_KEY = 'apoya_guest_profile';
-const PROGRESS_KEY = 'apoya_guest_progress';
-const EXAMS_KEY = 'apoya_guest_exams';
+const PROFILE_KEY = 'nexxus_guest_profile';
+const PROGRESS_KEY = 'nexxus_guest_progress';
+const EXAMS_KEY = 'nexxus_guest_exams';
 const LEVEL_STEP = 100;
 const levelFromXp = (xp) => Math.floor(xp / LEVEL_STEP) + 1;
 

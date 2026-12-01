@@ -104,3 +104,22 @@ describe('Fase 7: contenido revisable', () => {
     assert.equal(said, stressMPa(1000));
   });
 });
+
+it('migrateStorage copia las llaves de ApoyandoTec y borra los tokens viejos', async () => {
+  const { migrateStorage } = await load('../../src/lib/migrateStorage.js');
+  const data = new Map<string, string>([
+    ['apoya_guest_progress', '{"x":1}'],
+    ['vertice-its-prefs', '{"preset":"clasico"}'],
+    ['nexxus_tech_prefs', '{"preset":"premium"}'],
+    ['apoyandotec_access_token', 'viejo'],
+  ]);
+  const storage = {
+    getItem: (k: string) => data.get(k) ?? null,
+    setItem: (k: string, v: string) => void data.set(k, v),
+    removeItem: (k: string) => void data.delete(k),
+  };
+  migrateStorage(storage);
+  assert.equal(data.get('nexxus_guest_progress'), '{"x":1}');
+  assert.equal(data.get('nexxus_tech_prefs'), '{"preset":"premium"}', 'no pisa una llave nueva que ya existe');
+  assert.deepEqual([...data.keys()].sort(), ['nexxus_guest_progress', 'nexxus_tech_prefs']);
+});

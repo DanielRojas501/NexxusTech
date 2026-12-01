@@ -42,7 +42,7 @@ describe('M-6: migraciones numeradas', () => {
   before(() => {
     // Una base como la de producción hoy: creada con el schema.sql anterior y con datos.
     // Se crea en otro proceso: una segunda instancia de PGlite en este proceso se cuelga.
-    dataDir = mkdtempSync(join(tmpdir(), 'apoyandotec-mig-'));
+    dataDir = mkdtempSync(join(tmpdir(), 'nexxustech-mig-'));
     const fixture = join(import.meta.dirname, 'fixtures', 'schema-antes-de-migraciones.sql');
     runAgainst(dataDir, `
       const { readFileSync } = await import('node:fs');

@@ -1,7 +1,6 @@
 // @ts-check
-const TOKEN_KEY = 'apoyandotec_access_token';
-// Llave anterior a la marca única (Fase 1): su token ya no es válido, solo se borra.
-if (typeof window !== 'undefined') window.localStorage.removeItem('nexxustech_access_token');
+// Las llaves anteriores se migran o borran en src/lib/migrateStorage.js.
+const TOKEN_KEY = 'nexxus_tech_access_token';
 // Producción (frontend servido por el mismo Express): /api del mismo dominio, sin configurar nada.
 // Desarrollo (Vite en :5173): cae al API local en :3000. VITE_API_BASE_URL solo hace falta
 // si el frontend vive en un dominio distinto al del API.
@@ -12,7 +11,7 @@ export const apiUrl = (path) => `${API_BASE_URL}${path}`;
 
 /** Id aleatorio de este navegador para el embudo (Fase 5). No identifica a la persona; se liga a la cuenta al registrarse. */
 export function anonId() {
-  const KEY = 'apoyandotec_anon_id';
+  const KEY = 'nexxus_tech_anon_id';
   let id = window.localStorage.getItem(KEY);
   if (!id) {
     id = crypto.randomUUID().replace(/-/g, '');

@@ -17,8 +17,8 @@ const scrypt = promisify(scryptCallback) as (
 export const TOKEN_LIFETIME_SECONDS = 60 * 60 * 24;
 const CLOCK_SKEW_SECONDS = 60;
 const MAX_TOKEN_LENGTH = 2048;
-const ISSUER = 'apoyandotec';
-const AUDIENCE = 'apoyandotec-web';
+const ISSUER = 'nexxus-tech';
+const AUDIENCE = 'nexxus-tech-web';
 const BASE64URL = /^[A-Za-z0-9_-]+$/;
 
 // ---------------------------------------------------------------------------
